@@ -909,3 +909,23 @@
 
 /* ---- 搜词：结果列表复用 .ui-item ---- */
 .search-page .ui-list { gap: 8px; }
+
+/* 搜词结果：释义可能很长，必须能在卡片内换行，不能撑破 .ui-item */
+.ui-badge.sc-def {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  max-width: 100%;
+  border-radius: 8px;
+  padding: 3px 8px;
+  line-height: 1.45;
+  text-align: left;
+}
+/* 兜底：任何情况下列表项内容都不横向溢出 */
+.search-page .ui-item { overflow: hidden; }
+.search-page .ui-item-body { min-width: 0; }
+.search-page .ui-item-meta { min-width: 0; max-width: 100%; }

@@ -287,7 +287,7 @@ function entryCardHTML(entry, idx) {
       <span class="ui-item-sub">${esc(sub)}</span>
       <span class="ui-item-meta">
         <span class="ui-badge ${badgeClass}">${esc(label)}</span>
-        ${entry.translation ? `<span class="ui-badge outline">${esc(clip(entry.translation, 36))}</span>` : ''}
+        ${entry.translation ? `<span class="ui-badge outline sc-def">${esc(clip(entry.translation, 48))}</span>` : ''}
       </span>
     </span>
     <span class="ui-item-chev">${icon('chevronRight', 16)}</span>
@@ -388,13 +388,27 @@ export function openSearchPage() {
 
     const settings = store.getState().settings;
     const zh = isZh(q);
-    /* 本地候选同步计算，与 AI 请求并行推进 */
     const localWords = zh ? matchLocalZh(q) : matchWords(q);
+    const canAI = hasAIKey(settings);
+
+    /* 本地命中就立即渲染（毫秒级），AI 只做异步增强。
+       之前是「等 AI 回来才渲染」，每次输入都要干等 1–3 秒，体感很慢。 */
+    let localRendered = false;
+    if (localWords.length) {
+      const entries = localWords.map((w) => normalize('local', w, q));
+      currentEntries = entries;
+      const tip = canAI ? '<div class="search-tip" data-ai-tip>AI 释义补全中…</div>' : '';
+      results.innerHTML = `${tip}<div class="ui-list">${entries
+        .map((e, i) => entryCardHTML(e, i))
+        .join('')}</div>`;
+      localRendered = true;
+    } else if (canAI) {
+      results.innerHTML = '<div class="search-state"><span class="spinner"></span><p>正在查询 AI 词典…</p></div>';
+    }
 
     let aiEntry = null;
     let aiError = null;
-    if (hasAIKey(settings)) {
-      results.innerHTML = '<div class="search-state"><span class="spinner"></span><p>正在查询 AI 词典…</p></div>';
+    if (canAI) {
       const res = await lookupEntry(q, settings);
       if (mySeq !== seq) return;
       if (res.ok && res.data && !res.data.error) {
@@ -427,14 +441,14 @@ export function openSearchPage() {
       return;
     }
 
-    if (localWords.length) {
+    if (localRendered) {
+      /* 本地结果已经在屏幕上，AI 失败只替换顶部提示，不整页重绘闪一下 */
       const tipText = aiFallbackTip(aiError);
-      const tip = tipText ? `<div class="search-tip">${esc(tipText)}</div>` : '';
-      const entries = localWords.map((w) => normalize('local', w, q));
-      currentEntries = entries;
-      results.innerHTML = `${tip}<div class="ui-list">${entries
-        .map((e, i) => entryCardHTML(e, i))
-        .join('')}</div>`;
+      const tipEl = results.querySelector('[data-ai-tip]');
+      if (tipEl) {
+        if (tipText) tipEl.textContent = tipText;
+        else tipEl.remove();
+      }
       return;
     }
 

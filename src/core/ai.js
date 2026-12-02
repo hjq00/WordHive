@@ -389,9 +389,9 @@ export async function lookupEntry(query, settings) {
  "example":{"en":"英文例句","zh":"中文翻译"},
  "notes":"记忆提示，可空字符串",
  "lang":"en"}
-要求：phrases 至少 2 条，definitions 至少 1 条；roots 无法拆分时写「该词为整体词，无明显词根」；lang 为 en 或 zh；不是有效词或无法判断时只返回 {"error":"not_a_word"}；不要输出解释、注释或 Markdown 代码块。`;
+要求：phrases 严格 2 条，definitions 最多 3 条，每条释义不超过 20 字；roots 一句话说完，无法拆分时写「该词为整体词，无明显词根」；lang 为 en 或 zh；不是有效词或无法判断时只返回 {"error":"not_a_word"}；不要输出解释、注释或 Markdown 代码块。整体控制在 200 字以内，越短越好。`;
   try {
-    const raw = await chat(settings, system, user, { base, model, timeoutMs: 12000 });
+    const raw = await chat(settings, system, user, { base, model, timeoutMs: 8000 });
     const cleaned = String(raw).replace(/```(?:json)?/gi, '').trim();
     const start = cleaned.indexOf('{');
     const end = cleaned.lastIndexOf('}');
