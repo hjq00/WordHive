@@ -4,6 +4,11 @@
   "webDir": "www",
   "bundledWebRuntime": false,
   "loggingBehavior": "debug",
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    }
+  },
   "android": {
     "allowMixedContent": true,
     "pluginsConfig": {

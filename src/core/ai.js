@@ -232,35 +232,91 @@ export const AI_DEFAULT_BASE = 'https://open.bigmodel.cn/api/paas/v4';
 export const AI_DEFAULT_MODEL = 'glm-4-flash';
 export const hasAIKey = (settings) => !!String(settings?.api?.key || '').trim();
 
+/**
+ * 原生优先的 JSON POST。
+ *
+ * 为什么不用裸 fetch：BigModel 网关的 OPTIONS 预检不返回
+ * `Access-Control-Allow-Origin`，浏览器会在预检阶段直接拒绝，表现为
+ * `TypeError: Failed to fetch`。原生层（CapacitorHttp）不受浏览器 CORS 约束，
+ * 因此原生平台走插件，Web 预览才回退 fetch。
+ *
+ * @param {string} url
+ * @param {Record<string,string>} headers
+ * @param {object} payload
+ * @param {number} timeoutMs
+ * @returns {Promise<{status:number, data:any}>}
+ */
+async function postJSON(url, headers, payload, timeoutMs) {
+  const cap = typeof window !== 'undefined' ? window.Capacitor : null;
+  const native = cap?.isNativePlatform?.() === true;
+  if (native && typeof cap.nativePromise === 'function') {
+    try {
+      const res = await cap.nativePromise('CapacitorHttp', 'request', {
+        url,
+        method: 'POST',
+        headers,
+        data: payload,
+        connectTimeout: timeoutMs,
+        readTimeout: timeoutMs
+      });
+      const status = Number(res?.status) || 0;
+      let data = res?.data;
+      if (typeof data === 'string') {
+        try { data = JSON.parse(data); } catch { /* 非 JSON 时保留原文 */ }
+      }
+      return { status, data };
+    } catch (err) {
+      const msg = String(err?.message || err || '');
+      if (/timeout|timed out/i.test(msg)) {
+        const e = new Error('请求超时');
+        e.name = 'AbortError';
+        throw e;
+      }
+      /* 其它原生层失败（插件未就绪/桥接差异等）：静默回退 fetch。
+         CapacitorHttp 启用后 fetch 本身也可能已被 patch 到原生，仍可绕过 CORS。 */
+    }
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      signal: controller.signal
+    });
+    let data = null;
+    try { data = await res.json(); } catch { data = null; }
+    return { status: res.status, data };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function chat(settings, system, user, overrides = {}) {
   const api = settings.api;
   const base = String(overrides.base ?? api.base).trim().replace(/\/+$/, '');
   const url = /\/chat\/completions$/.test(base) ? base : `${base}/chat/completions`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), overrides.timeoutMs ?? 45000);
-  try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${api.key}`
-      },
-      body: JSON.stringify({
-        model: overrides.model ?? (api.model || 'gpt-4o-mini'),
-        temperature: 0.85,
-        messages: [
-          { role: 'system', content: system },
-          { role: 'user', content: user }
-        ]
-      }),
-      signal: controller.signal
-    });
-    if (!res.ok) throw new Error(`接口返回 ${res.status}`);
-    const data = await res.json();
-    return data?.choices?.[0]?.message?.content || '';
-  } finally {
-    clearTimeout(timer);
+  const timeoutMs = overrides.timeoutMs ?? 45000;
+  const headers = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${api.key}`
+  };
+  const payload = {
+    model: overrides.model ?? (api.model || 'gpt-4o-mini'),
+    temperature: 0.85,
+    messages: [
+      { role: 'system', content: system },
+      { role: 'user', content: user }
+    ]
+  };
+  const res = await postJSON(url, headers, payload, timeoutMs);
+  if (!res.status || res.status < 200 || res.status >= 300) {
+    const detail = res?.data?.error?.message || res?.data?.message || '';
+    throw new Error(`接口返回 ${res.status}${detail ? `：${detail}` : ''}`);
   }
+  return res.data?.choices?.[0]?.message?.content || '';
 }
 
 function parseJSON(text) {
