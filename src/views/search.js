@@ -4,6 +4,7 @@ import { ALL_WORDS } from '../data/books.js';
 import { openWordDetail } from './detail.js';
 import { hasAIKey, lookupEntry } from '../core/ai.js';
 import * as store from '../core/store.js';
+import { speak } from '../core/speech.js';
 
 /** 已绑定过的按钮，避免同一节点反复绑定（视图 rerender 时会复用 el） */
 const boundButtons = new WeakSet();
@@ -266,32 +267,129 @@ async function fetchDictionary(word) {
 }
 
 /**
- * 搜词结果列表项：复刻复习页的 .ui-item 结构，点整卡直接打开详解。
+ * 精确匹配优先：查询串与某个词条拼写完全一致时，把它换到第一位做主词条。
+ * @param {Array<object>} words 本地词（默认读 .w）或统一词条（传 key='word'）
+ * @param {string} raw
+ * @param {string} [key='w'] 拼写字段名
+ * @returns {Array<object>}
+ */
+function exactFirst(words, raw, key = 'w') {
+  const q = String(raw || '').trim().toLowerCase();
+  const list = Array.isArray(words) ? words.slice() : [];
+  if (!q || list.length < 2) return list;
+  const at = list.findIndex((w) => String(w?.[key] || '').toLowerCase() === q);
+  if (at > 0) {
+    const [hit] = list.splice(at, 1);
+    list.unshift(hit);
+  }
+  return list;
+}
+
+/**
+ * 主词条直出（有道式）：大字单词 + 音标/发音 + 按词性分组的编号释义 + 词根/短语/例句/提示 + 操作。
+ * 所有可选区块为空时不渲染。
  *
  * @param {object} entry normalize() 的结果
- * @param {number} idx 序号（与 currentEntries 一一对应）
  * @returns {string} HTML
  */
-function entryCardHTML(entry, idx) {
-  const thumb = entry.source === 'local' && entry.bookName
-    ? entry.bookName.slice(0, 1)
-    : String(entry.word || '').slice(0, 1).toUpperCase();
-  const subParts = [entry.phonetic, entry.pos].filter(Boolean);
-  const sub = subParts.length ? subParts.join(' · ') : (entry.translation || '');
-  const label = entry.source === 'ai' ? 'AI' : entry.source === 'dict' ? '在线' : (entry.bookName || '词库');
-  const badgeClass = entry.source === 'ai' ? 'accent' : entry.source === 'dict' ? 'sky' : 'outline';
-  return `<button class="ui-item" data-entry="${idx}">
-    <span class="ui-item-thumb" style="font-family:var(--font-serif);font-size:15px;font-weight:600">${esc(thumb)}</span>
-    <span class="ui-item-body">
-      <span class="ui-item-title">${esc(entry.word || '')}</span>
-      <span class="ui-item-sub">${esc(sub)}</span>
-      <span class="ui-item-meta">
-        <span class="ui-badge ${badgeClass}">${esc(label)}</span>
-        ${entry.translation ? `<span class="ui-badge outline sc-def">${esc(clip(entry.translation, 48))}</span>` : ''}
-      </span>
-    </span>
-    <span class="ui-item-chev">${icon('chevronRight', 16)}</span>
-  </button>`;
+export function entryDetailHTML(entry) {
+  const word = entry?.word || '';
+  const srcLabel = entry?.source === 'ai' ? 'AI' : entry?.source === 'dict' ? '在线' : (entry?.bookName || '词库');
+  const badgeClass = entry?.source === 'ai' ? 'accent' : entry?.source === 'dict' ? 'sky' : 'outline';
+
+  /* 按词性分组；pos 为空归到「释义」，组内保持原顺序并编号 */
+  const groups = new Map();
+  (entry?.definitions || []).forEach((d) => {
+    const text = String(d.zh || d.en || '').trim();
+    if (!text) return;
+    const pos = String(d.pos || '').trim() || '释义';
+    if (!groups.has(pos)) groups.set(pos, []);
+    groups.get(pos).push({ text, en: d.zh && d.en ? String(d.en).trim() : '' });
+  });
+  if (!groups.size && entry?.translation) {
+    groups.set(String(entry.pos || '').trim() || '释义', [{ text: String(entry.translation), en: '' }]);
+  }
+  const defsHTML = [...groups.entries()]
+    .map(([pos, list]) => `<div class="dict-defgroup">
+      <span class="dict-pos">${esc(pos)}</span>
+      <div class="dict-def-list">
+        ${list
+          .map(
+            (d, i) => `<div class="dict-def">
+              <span class="dict-num">${i + 1}.</span>
+              <span class="dict-def-text">${esc(d.text)}${d.en ? `<span class="dict-def-en">${esc(d.en)}</span>` : ''}</span>
+            </div>`
+          )
+          .join('')}
+      </div>
+    </div>`)
+    .join('');
+
+  const roots = entry?.roots
+    ? `<div class="dict-sec"><div class="dict-sec-title">词根词缀</div><p class="dict-roots">${esc(entry.roots)}</p></div>`
+    : '';
+  const phrases = entry?.phrases?.length
+    ? `<div class="dict-sec"><div class="dict-sec-title">常用短语</div>${entry.phrases
+        .filter((p) => p.en || p.zh)
+        .map((p) => `<div class="dict-phrase"><b>${esc(p.en || '')}</b>${p.zh ? `<span>${esc(p.zh)}</span>` : ''}</div>`)
+        .join('')}</div>`
+    : '';
+  const example = entry?.example?.en
+    ? `<div class="dict-sec"><div class="dict-sec-title">例句</div><div class="dict-ex">
+        <p class="dict-ex-en">${esc(entry.example.en)}</p>
+        ${entry.example.zh ? `<p class="dict-ex-zh">${esc(entry.example.zh)}</p>` : ''}
+        <div class="dict-ex-actions">
+          <button class="dict-speak" data-say-ex="us" data-text="${esc(entry.example.en)}">US</button>
+          <button class="dict-speak" data-say-ex="uk" data-text="${esc(entry.example.en)}">UK</button>
+        </div>
+      </div></div>`
+    : '';
+  const notes = entry?.notes
+    ? `<div class="dict-sec"><div class="dict-sec-title">记忆提示</div><p class="dict-roots">${esc(entry.notes)}</p></div>`
+    : '';
+
+  return `<article class="dict-entry">
+    <div class="dict-hero">
+      <div class="dict-hero-main">
+        <h2 class="dict-word">${esc(word)}</h2>
+        <div class="dict-hero-meta">
+          ${entry?.phonetic ? `<span class="dict-phon">${esc(entry.phonetic)}</span>` : ''}
+          <button class="dict-speak" data-say="us" data-text="${esc(word)}">US</button>
+          <button class="dict-speak" data-say="uk" data-text="${esc(word)}">UK</button>
+        </div>
+      </div>
+      <span class="ui-badge ${badgeClass}">${esc(srcLabel)}</span>
+    </div>
+    ${defsHTML ? `<div class="dict-defs">${defsHTML}</div>` : ''}
+    ${roots}${phrases}${example}${notes}
+    <div class="dict-actions"><button class="ui-btn outline block sm" data-open-full>查看完整详解</button></div>
+  </article>`;
+}
+
+/**
+ * 其他结果：紧凑单行列表；data-pick 索引对应 currentEntries。
+ * @param {Array<object>} entries 当前全部结果（第 0 项是主词条）
+ * @returns {string} HTML
+ */
+export function otherListHTML(entries) {
+  if (!Array.isArray(entries) || entries.length < 2) return '';
+  return `<div class="dict-sec">
+    <div class="dict-sec-title">其他结果</div>
+    <div class="dict-others">
+      ${entries
+        .slice(1)
+        .map((e, i) => {
+          const idx = i + 1;
+          const first = e.translation || e.definitions?.[0]?.zh || e.definitions?.[0]?.en || '';
+          return `<button class="dict-other" data-pick="${idx}">
+            <b>${esc(e.word || '')}</b>
+            ${e.phonetic ? `<span class="dict-other-phon">${esc(e.phonetic)}</span>` : ''}
+            <span class="dict-other-def">${esc(clip(first, 60))}</span>
+          </button>`;
+        })
+        .join('')}
+    </div>
+  </div>`;
 }
 
 /**
@@ -342,7 +440,7 @@ export function openSearchPage() {
   let timer = 0;
   /** 查询竞态令牌：只接受最后一次查询的结果 */
   let seq = 0;
-  /** 当前渲染结果集：data-entry 索引直接对应这里，避免把展示序号当数据下标 */
+  /** 当前渲染结果集：data-pick 索引直接对应这里，避免把展示序号当数据下标 */
   let currentEntries = [];
   const aiReady = hasAIKey(store.getState().settings);
   const content = `<div class="search-page">
@@ -365,6 +463,18 @@ export function openSearchPage() {
   });
   const input = api.body.querySelector('[data-q]');
   const results = api.body.querySelector('[data-results]');
+
+  /**
+   * 渲染主词条 + 其他结果。
+   * @param {Array<object>} entries 第 0 项为主词条
+   * @param {string} [tip] 顶部提示 HTML
+   */
+  const paint = (entries, tip = '') => {
+    if (!results) return;
+    currentEntries = entries;
+    const main = entries[0];
+    results.innerHTML = main ? `${tip}${entryDetailHTML(main)}${otherListHTML(entries)}` : tip;
+  };
 
   /**
    * 主查询流程。
@@ -395,12 +505,9 @@ export function openSearchPage() {
        之前是「等 AI 回来才渲染」，每次输入都要干等 1–3 秒，体感很慢。 */
     let localRendered = false;
     if (localWords.length) {
-      const entries = localWords.map((w) => normalize('local', w, q));
-      currentEntries = entries;
+      const entries = exactFirst(localWords, q).map((w) => normalize('local', w, q));
       const tip = canAI ? '<div class="search-tip" data-ai-tip>AI 释义补全中…</div>' : '';
-      results.innerHTML = `${tip}<div class="ui-list">${entries
-        .map((e, i) => entryCardHTML(e, i))
-        .join('')}</div>`;
+      paint(entries, tip);
       localRendered = true;
     } else if (canAI) {
       results.innerHTML = '<div class="search-state"><span class="spinner"></span><p>正在查询 AI 词典…</p></div>';
@@ -429,15 +536,12 @@ export function openSearchPage() {
     }
 
     if (aiEntry) {
-      const localEntries = localWords
+      const localEntries = exactFirst(localWords, q)
         .filter((w) => w.id !== aiEntry.localId)
         .slice(0, MAX_LOCAL_SIDE)
         .map((w) => normalize('local', w, q));
-      const entries = [aiEntry, ...localEntries];
-      currentEntries = entries;
-      results.innerHTML = `<div class="search-tip">AI 结果</div><div class="ui-list">${entries
-        .map((e, i) => entryCardHTML(e, i))
-        .join('')}</div>`;
+      /* 若本地存在与查询完全同拼写的词，仍把它放到主位（AI 结果顺延到其他结果） */
+      paint(exactFirst([aiEntry, ...localEntries], q, 'word'));
       return;
     }
 
@@ -458,9 +562,7 @@ export function openSearchPage() {
         const dict = await fetchDictionary(q);
         if (mySeq !== seq) return;
         if (dict) {
-          const entry = normalize('dict', dict, q);
-          currentEntries = [entry];
-          results.innerHTML = `<div class="ui-list">${entryCardHTML(entry, 0)}</div>`;
+          paint([normalize('dict', dict, q)]);
           return;
         }
       } catch {
@@ -491,25 +593,52 @@ export function openSearchPage() {
   results?.addEventListener('click', (e) => {
     const t = e.target;
 
-    const card = t.closest ? t.closest('[data-entry]') : null;
-    if (card) {
-      const entry = currentEntries[Number(card.dataset.entry)];
+    const pick = t.closest ? t.closest('[data-pick]') : null;
+    if (pick) {
+      const idx = Number(pick.dataset.pick);
+      const entry = currentEntries[idx];
       if (!entry) return;
-      const word = toWord(entry);
-      if (word) openWordDetail(word);
+      /* 把选中的词换到主词条位置，其余保持原顺序 */
+      paint([entry, ...currentEntries.filter((_, i) => i !== idx)]);
+      results.scrollTop = 0;
+      api.body.scrollTop = 0;
       return;
     }
 
-    const audioBtn = t.closest ? t.closest('[data-audio]') : null;
-    if (audioBtn) {
-      const url = audioBtn.dataset.audio;
-      if (!url) return;
+    const say = t.closest ? t.closest('[data-say]') : null;
+    if (say) {
+      const text = say.dataset.text || currentEntries[0]?.word || '';
+      if (!text) return;
       try {
-        const p = new Audio(url).play();
-        if (p && typeof p.catch === 'function') p.catch(() => {});
+        speak(text, {
+          accent: say.dataset.say === 'uk' ? 'uk' : 'us',
+          rate: store.getState().settings.ttsRate
+        });
       } catch {
-        /* 当前 WebView 不支持时静默 */
+        /* 当前 WebView 不支持发音时静默 */
       }
+      return;
+    }
+
+    const sayEx = t.closest ? t.closest('[data-say-ex]') : null;
+    if (sayEx) {
+      const text = sayEx.dataset.text || '';
+      if (!text) return;
+      try {
+        speak(text, {
+          accent: sayEx.dataset.sayEx === 'uk' ? 'uk' : 'us',
+          rate: store.getState().settings.ttsRate
+        });
+      } catch {
+        /* 当前 WebView 不支持发音时静默 */
+      }
+      return;
+    }
+
+    const full = t.closest ? t.closest('[data-open-full]') : null;
+    if (full) {
+      const word = toWord(currentEntries[0]);
+      if (word) openWordDetail(word);
       return;
     }
 
