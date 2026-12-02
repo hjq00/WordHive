@@ -11,6 +11,9 @@ const boundButtons = new WeakSet();
 /** 未输入时的占位提示 */
 const HINT_HTML = '<p class="tiny muted" style="margin:10px 2px;line-height:1.7">输入英文或中文开始搜索</p>';
 
+/** 未配置密钥时输入框下方的常驻提示（只渲染一次，不随输入重复刷新） */
+const AI_OFF_TIP = '<div class="search-tip">AI 释义未启用：去「我的 → 大模型」填写 BigModel 密钥后即可查任意词</div>';
+
 /** 英文结果上限，避免长查询把页面塞满 */
 const MAX_RESULTS = 60;
 
@@ -129,6 +132,22 @@ function clip(text, n = 60) {
 function normalizeAudio(audio) {
   const a = String(audio || '').trim();
   return a.startsWith('//') ? `https:${a}` : a;
+}
+
+/**
+ * 把 AI 失败原因翻译成用户能看懂的回退提示。
+ * @param {{code?:string,message?:string}|null} aiError
+ * @returns {string} 空串表示不需要提示
+ */
+function aiFallbackTip(aiError) {
+  if (!aiError) return '';
+  if (aiError.code === 'no_key') return 'AI 未启用（缺少密钥），已回退本地词库';
+  if (aiError.code === 'timeout') return 'AI 响应超时，已回退本地词库';
+  if (aiError.code === 'empty') return 'AI 未返回有效释义，已回退本地词库';
+  if (aiError.code === 'error') {
+    return `AI 请求失败（${clip(aiError.message || '未知错误', 40)}），已回退本地词库`;
+  }
+  return '';
 }
 
 /**
@@ -325,11 +344,13 @@ export function openSearchPage() {
   let seq = 0;
   /** 当前渲染结果集：data-entry 索引直接对应这里，避免把展示序号当数据下标 */
   let currentEntries = [];
+  const aiReady = hasAIKey(store.getState().settings);
   const content = `<div class="search-page">
     <div class="field">
       <label>输入英文或中文</label>
       <input type="search" data-q placeholder="如 abandon / 放弃" autocomplete="off">
     </div>
+    ${aiReady ? '' : AI_OFF_TIP}
     <div class="search-results" data-results>${HINT_HTML}</div>
   </div>`;
 
@@ -389,6 +410,8 @@ export function openSearchPage() {
       } else {
         aiError = res;
       }
+    } else {
+      aiError = { ok: false, code: 'no_key', message: '未配置 API 密钥' };
     }
 
     if (aiEntry) {
@@ -405,10 +428,8 @@ export function openSearchPage() {
     }
 
     if (localWords.length) {
-      const tip =
-        aiError && (aiError.code === 'timeout' || aiError.code === 'error' || aiError.code === 'empty')
-          ? '<div class="search-tip">AI 暂不可用，已回退本地词库</div>'
-          : '';
+      const tipText = aiFallbackTip(aiError);
+      const tip = tipText ? `<div class="search-tip">${esc(tipText)}</div>` : '';
       const entries = localWords.map((w) => normalize('local', w, q));
       currentEntries = entries;
       results.innerHTML = `${tip}<div class="ui-list">${entries
@@ -434,7 +455,11 @@ export function openSearchPage() {
     }
 
     if (mySeq !== seq) return;
-    if (aiError && aiError.code !== 'not_a_word' && aiError.code !== 'no_key') {
+    if (aiError && aiError.code === 'no_key') {
+      results.innerHTML = `<div class="search-state">${icon('info', 20)}<p>AI 未配置，本地也无此词。去「我的 → 大模型」填写密钥后可查任意词</p></div>`;
+      return;
+    }
+    if (aiError && aiError.code !== 'not_a_word') {
       const msg = aiError.message || '请稍后重试';
       results.innerHTML = `<div class="search-state is-error">${icon('info', 20)}<p>查询失败：${esc(msg)}</p><button class="ui-btn outline sm" data-retry>重试</button></div>`;
       return;

@@ -3,7 +3,7 @@ import { esc, h, toast, confirmSheet, openSheet } from '../core/ui.js';
 import * as store from '../core/store.js';
 import * as notify from '../core/notify.js';
 import { BOOKS } from '../data/books.js';
-import { hasLLM } from '../core/ai.js';
+import { hasLLM, lookupEntry } from '../core/ai.js';
 import { speechSupported } from '../core/speech.js';
 import { sensHint } from '../core/sens.js';
 import { searchButtonHTML, bindSearchButton } from './search.js';
@@ -188,6 +188,8 @@ export function createMeView({ onGoReview, onNotifyChange } = {}) {
           <input type="text" data-api="key" value="${esc(s.api.key)}" placeholder="sk-..." autocomplete="off">
         </div>
         <button class="btn ghost block" data-save-api>保存接口配置</button>
+        <button class="btn ghost block" data-test-api style="margin-top:8px">测试连接</button>
+        <div class="api-test tiny" data-api-test style="margin-top:8px;line-height:1.6"></div>
       </div>
 
       <div class="section-title">数据</div>
@@ -215,7 +217,7 @@ export function createMeView({ onGoReview, onNotifyChange } = {}) {
       <div class="card" style="padding:16px">
         <div class="row between" style="align-items:baseline">
           <b style="font-size:16px;letter-spacing:0.2px">WordHive</b>
-          <span class="tiny muted">v1.3.1</span>
+          <span class="tiny muted">v1.3.2</span>
         </div>
         <p class="small" style="margin:6px 0 10px;line-height:1.7">把单词酿成记忆。</p>
         <p class="tiny muted" style="margin:0;line-height:1.75">
@@ -351,6 +353,46 @@ export function createMeView({ onGoReview, onNotifyChange } = {}) {
       store.setSetting('api', api);
       toast(api.base && api.key ? '接口已保存，生成时会优先调用' : '未填写完整，继续使用本地引擎');
       render();
+    });
+    el.querySelector('[data-test-api]')?.addEventListener('click', async () => {
+      const line = el.querySelector('[data-api-test]');
+      const base = el.querySelector('[data-api="base"]').value.trim();
+      const model = el.querySelector('[data-api="model"]').value.trim();
+      const key = el.querySelector('[data-api="key"]').value.trim();
+      /* 用输入框当前值探测，不要求先保存；不写回 store，也不持久化测试结果 */
+      const probe = { ...store.getState().settings, api: { base, model, key } };
+      if (!key) {
+        if (line) {
+          line.textContent = '请先填写 API Key';
+          line.style.color = 'var(--rose)';
+        }
+        return;
+      }
+      if (line) {
+        line.textContent = '测试中…';
+        line.style.color = 'var(--muted)';
+      }
+      const started = Date.now();
+      const res = await lookupEntry('hello', probe);
+      const ms = Date.now() - started;
+      if (!line) return;
+      if (res.ok) {
+        line.textContent = `连接成功 · ${model || base} · ${ms}ms`;
+        line.style.color = 'var(--accent)';
+        return;
+      }
+      if (res.code === 'no_key') {
+        line.textContent = '未填写 API Key';
+        line.style.color = 'var(--rose)';
+        return;
+      }
+      if (res.code === 'timeout') {
+        line.textContent = '请求超时（12 秒），检查网络或换模型';
+        line.style.color = 'var(--rose)';
+        return;
+      }
+      line.textContent = `失败（${res.code}）：${res.message || '未知错误'}`;
+      line.style.color = 'var(--rose)';
     });
     el.querySelector('[data-export]')?.addEventListener('click', () => store.exportData());
     el.querySelector('[data-export-row]')?.addEventListener('click', () => store.exportData());
