@@ -227,12 +227,17 @@ export function localStory({ words = [] }) {
 
 export const hasLLM = (settings) => !!(settings?.api?.base && settings?.api?.key);
 
-async function chat(settings, system, user) {
+/** 默认 AI 服务：智谱 BigModel（密钥只从设置读取，绝不硬编码） */
+export const AI_DEFAULT_BASE = 'https://open.bigmodel.cn/api/paas/v4';
+export const AI_DEFAULT_MODEL = 'glm-4-flash';
+export const hasAIKey = (settings) => !!String(settings?.api?.key || '').trim();
+
+async function chat(settings, system, user, overrides = {}) {
   const api = settings.api;
-  const base = String(api.base).trim().replace(/\/+$/, '');
+  const base = String(overrides.base ?? api.base).trim().replace(/\/+$/, '');
   const url = /\/chat\/completions$/.test(base) ? base : `${base}/chat/completions`;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 45000);
+  const timer = setTimeout(() => controller.abort(), overrides.timeoutMs ?? 45000);
   try {
     const res = await fetch(url, {
       method: 'POST',
@@ -241,7 +246,7 @@ async function chat(settings, system, user) {
         Authorization: `Bearer ${api.key}`
       },
       body: JSON.stringify({
-        model: api.model || 'gpt-4o-mini',
+        model: overrides.model ?? (api.model || 'gpt-4o-mini'),
         temperature: 0.85,
         messages: [
           { role: 'system', content: system },
@@ -301,6 +306,51 @@ export async function lookupWord(word, settings) {
     return { ok: true, data: JSON.parse(cleaned.slice(start, end + 1)) };
   } catch (err) {
     return { ok: false, reason: 'error', message: err?.message };
+  }
+}
+
+/**
+ * 英汉双解查询：搜词页的 AI 主通道。
+ * 未配置密钥时直接返回 no_key，不发起任何网络请求；密钥不会写入日志。
+ *
+ * @param {string} query 英文或中文查询
+ * @param {object} settings store.getState().settings
+ * @returns {Promise<{ok:boolean, code?:string, message?:string, data?:object}>}
+ */
+export async function lookupEntry(query, settings) {
+  if (!hasAIKey(settings)) return { ok: false, code: 'no_key', message: '未配置 API 密钥' };
+  const target = String(query || '').trim();
+  const base = String(settings?.api?.base || '').trim() || AI_DEFAULT_BASE;
+  const model = String(settings?.api?.model || '').trim() || AI_DEFAULT_MODEL;
+  const system = '你是英汉双解词典助手。只输出严格 JSON，不要解释或 Markdown。';
+  const user = `查询输入："${target}"。
+先判断语言：若为英文，给出中文释义；若为中文，给出对应英文单词与释义。
+返回严格 JSON：
+{"word":"英文词","phonetic":"音标","translation":"中文释义","pos":"词性",
+ "definitions":[{"pos":"v.","zh":"中文义","en":"英文义"}],
+ "roots":"词根词缀拆解，如 ab-（离开）+ band（束缚）",
+ "phrases":[{"en":"abandon oneself to","zh":"沉溺于"}],
+ "example":{"en":"英文例句","zh":"中文翻译"},
+ "notes":"记忆提示，可空字符串",
+ "lang":"en"}
+要求：phrases 至少 2 条，definitions 至少 1 条；roots 无法拆分时写「该词为整体词，无明显词根」；lang 为 en 或 zh；不是有效词或无法判断时只返回 {"error":"not_a_word"}；不要输出解释、注释或 Markdown 代码块。`;
+  try {
+    const raw = await chat(settings, system, user, { base, model, timeoutMs: 12000 });
+    const cleaned = String(raw).replace(/```(?:json)?/gi, '').trim();
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start < 0 || end < 0) throw new Error('模型没有返回 JSON');
+    const data = JSON.parse(cleaned.slice(start, end + 1));
+    if (data && data.error === 'not_a_word') {
+      return { ok: false, code: 'not_a_word', message: '没有找到这个词' };
+    }
+    return { ok: true, data };
+  } catch (err) {
+    return {
+      ok: false,
+      code: err?.name === 'AbortError' ? 'timeout' : 'error',
+      message: err?.message || '查询失败'
+    };
   }
 }
 

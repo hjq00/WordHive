@@ -23,7 +23,7 @@ const DEFAULTS = {
     videoBase: '',
     sensitivity: 'standard',
     showDwell: true,
-    api: { base: '', key: '', model: '' },
+    api: { base: 'https://open.bigmodel.cn/api/paas/v4', key: '', model: 'glm-4-flash' },
     watchSite: '',
     targetRetention: 0.9,
     notifySmart: true,
@@ -42,6 +42,14 @@ const DEFAULTS = {
   demo: false
 };
 
+/** 老用户可能存了空串 base/model：合并后补回默认值，密钥永远不设默认 */
+function withApiDefaults(settings) {
+  const api = { ...DEFAULTS.settings.api, ...((settings || {}).api || {}) };
+  if (!String(api.base || '').trim()) api.base = DEFAULTS.settings.api.base;
+  if (!String(api.model || '').trim()) api.model = DEFAULTS.settings.api.model;
+  return { ...(settings || {}), api };
+}
+
 function migrateState(s) {
   const need = s.version < 2 || Object.values(s.cards || {}).some((c) => c && (c.alg !== 2 || !(Number(c.s) > 0) || !(Number(c.d) >= 1)));
   if (!need) return;
@@ -57,7 +65,7 @@ function load() {
     const next = {
       ...structuredClone(DEFAULTS),
       ...parsed,
-      settings: { ...DEFAULTS.settings, ...(parsed.settings || {}), api: { ...DEFAULTS.settings.api, ...((parsed.settings || {}).api || {}) } },
+      settings: withApiDefaults({ ...DEFAULTS.settings, ...(parsed.settings || {}) }),
       cards: parsed.cards || {},
       favs: Array.isArray(parsed.favs) ? parsed.favs : [],
       days: parsed.days || {}
@@ -328,7 +336,7 @@ export function importData(file) {
         const data = JSON.parse(String(reader.result));
         if (!data.cards || !data.settings) throw new Error('格式不正确');
         state.cards = data.cards;
-        state.settings = { ...DEFAULTS.settings, ...data.settings };
+        state.settings = withApiDefaults({ ...DEFAULTS.settings, ...data.settings });
         if (state.settings.accent !== 'uk') state.settings.accent = 'us';
         state.favs = data.favs || [];
         state.days = data.days || {};
