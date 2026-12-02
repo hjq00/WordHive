@@ -1,6 +1,6 @@
 import { icon } from '../core/icons.js';
 import { esc, emptyState, pushPage } from '../core/ui.js';
-import { ALL_WORDS, BOOKS } from '../data/books.js';
+import { ALL_WORDS } from '../data/books.js';
 import { openWordDetail } from './detail.js';
 import { hasAIKey, lookupEntry } from '../core/ai.js';
 import * as store from '../core/store.js';
@@ -117,14 +117,6 @@ function matchLocalZh(raw) {
     .sort((a, b) => a.at - b.at)
     .slice(0, MAX_ZH_RESULTS)
     .map((x) => x.w);
-}
-
-/** 从本地词条 id 反查词书 short，作为卡片来源标记 */
-function bookShortOf(entry) {
-  const id = String(entry.localId || '');
-  const bookId = id.slice(0, id.lastIndexOf('-'));
-  const book = BOOKS.find((b) => b.id === bookId);
-  return book?.short || '词';
 }
 
 /** 文案截断，避免长释义把结果卡片撑破 */
@@ -255,72 +247,72 @@ async function fetchDictionary(word) {
 }
 
 /**
- * 统一词条卡片：折叠时显示来源 / 词 / 音标词性 / 摘要，展开后显示完整分层信息。
- * 本地词条默认也是展开而非跳转，底部才提供「打开完整详解」。
+ * 搜词结果列表项：复刻复习页的 .ui-item 结构，点整卡直接打开详解。
  *
  * @param {object} entry normalize() 的结果
- * @param {number} idx 序号（用于 data-card 定位）
+ * @param {number} idx 序号（与 currentEntries 一一对应）
  * @returns {string} HTML
  */
 function entryCardHTML(entry, idx) {
-  const src = entry.source === 'ai' ? 'AI' : entry.source === 'dict' ? '在线' : bookShortOf(entry);
-  const sub = [entry.phonetic, entry.pos].filter(Boolean).join(' · ');
-  const summary = clip(
-    entry.translation || entry.definitions?.[0]?.zh || entry.definitions?.[0]?.en || '',
-    70
-  );
-
-  const defs = (entry.definitions || [])
-    .map((d) => {
-      const pos = d.pos ? `<span class="ui-badge outline">${esc(d.pos)}</span>` : '';
-      const en = d.en ? `<span class="tiny muted">${esc(d.en)}</span>` : '';
-      return `<div class="ed-def">${pos}<div class="ed-def-body"><p>${esc(d.zh || d.en || '')}</p>${d.zh && d.en ? en : ''}</div></div>`;
-    })
-    .join('');
-
-  const roots = entry.roots
-    ? `<div class="ed-block"><div class="ed-label">词根词缀</div><p>${esc(entry.roots)}</p></div>`
-    : '';
-  const phrases = entry.phrases?.length
-    ? `<div class="ed-block"><div class="ed-label">常用短语</div>${entry.phrases
-        .map((p) => `<div class="ed-phrase"><b>${esc(p.en)}</b><span>${esc(p.zh)}</span></div>`)
-        .join('')}</div>`
-    : '';
-  const example = entry.example?.en
-    ? `<div class="ed-block"><div class="ed-label">例句</div><p>${esc(entry.example.en)}</p>${
-        entry.example.zh ? `<p class="tiny muted">${esc(entry.example.zh)}</p>` : ''
-      }</div>`
-    : '';
-  const notes = entry.notes
-    ? `<div class="ed-block"><div class="ed-label">记忆提示</div><p>${esc(entry.notes)}</p></div>`
-    : '';
-  const actions = [
-    entry.audio
-      ? `<button class="chip-btn" data-audio="${esc(entry.audio)}">${icon('volume', 13)} 播放发音</button>`
-      : '',
-    entry.localId
-      ? `<button class="chip-btn" data-word="${esc(entry.localId)}">${icon('bookOpen', 13)} 打开完整详解</button>`
-      : ''
-  ]
-    .filter(Boolean)
-    .join('');
-
-  return `<div class="search-card" data-card="${idx}">
-    <button class="sc-head" data-entry-toggle aria-expanded="false">
-      <span class="sc-src">${esc(src)}</span>
-      <span class="sc-main">
-        <span class="sc-title">${esc(entry.word || '')}</span>
-        <span class="sc-sub">${esc(sub)}</span>
+  const thumb = entry.source === 'local' && entry.bookName
+    ? entry.bookName.slice(0, 1)
+    : String(entry.word || '').slice(0, 1).toUpperCase();
+  const subParts = [entry.phonetic, entry.pos].filter(Boolean);
+  const sub = subParts.length ? subParts.join(' · ') : (entry.translation || '');
+  const label = entry.source === 'ai' ? 'AI' : entry.source === 'dict' ? '在线' : (entry.bookName || '词库');
+  const badgeClass = entry.source === 'ai' ? 'accent' : entry.source === 'dict' ? 'sky' : 'outline';
+  return `<button class="ui-item" data-entry="${idx}">
+    <span class="ui-item-thumb" style="font-family:var(--font-serif);font-size:15px;font-weight:600">${esc(thumb)}</span>
+    <span class="ui-item-body">
+      <span class="ui-item-title">${esc(entry.word || '')}</span>
+      <span class="ui-item-sub">${esc(sub)}</span>
+      <span class="ui-item-meta">
+        <span class="ui-badge ${badgeClass}">${esc(label)}</span>
+        ${entry.translation ? `<span class="ui-badge outline">${esc(clip(entry.translation, 36))}</span>` : ''}
       </span>
-      <span class="sc-chev">${icon('chevronRight', 16)}</span>
-    </button>
-    <p class="sc-summary">${esc(summary)}</p>
-    <div class="entry-detail" hidden>
-      ${defs ? `<div class="ed-block"><div class="ed-label">释义</div>${defs}</div>` : ''}
-      ${roots}${phrases}${example}${notes}
-      ${actions ? `<div class="ed-actions">${actions}</div>` : ''}
-    </div>
-  </div>`;
+    </span>
+    <span class="ui-item-chev">${icon('chevronRight', 16)}</span>
+  </button>`;
+}
+
+/**
+ * 把统一词条还原成 openWordDetail 需要的 word 对象。
+ * 本地词优先返回真实对象（复习状态、收藏都正常）；AI / 词典结果构造虚拟词条，
+ * 并通过 __virtual 标记让详情页隐藏收藏按钮，避免虚拟 id 污染收藏计数。
+ *
+ * @param {object} entry normalize() 的结果
+ * @returns {object|null} 可直接传给 openWordDetail 的词条
+ */
+export function toWord(entry) {
+  if (!entry) return null;
+  if (entry.source === 'local' && entry.localId) {
+    const found = ALL_WORDS.find((w) => w.id === entry.localId);
+    if (found) return found;
+  }
+
+  const base = String(entry.word || '').trim();
+  if (!base) return null;
+  const word = {
+    id: `virtual:${entry.source}:${base.toLowerCase()}`,
+    w: base,
+    ph: entry.phonetic || '',
+    defs: (entry.definitions || [])
+      .map((d) => [d.pos || '', d.zh || d.en || ''])
+      .filter((d) => d[1]),
+    note: entry.notes || '',
+    ex: entry.example && entry.example.en
+      ? { en: entry.example.en, zh: entry.example.zh || '' }
+      : null,
+    mnes: entry.roots ? [{ t: '词根词缀', x: entry.roots }] : [],
+    der: (entry.phrases || [])
+      .map((p) => [p.en || '', p.zh || ''])
+      .filter((p) => p[0]),
+    kind: 'exam',
+    bookName: entry.source === 'ai' ? 'AI 释义' : '在线词典',
+    __virtual: true
+  };
+  if (!word.defs.length && entry.translation) word.defs = [['', entry.translation]];
+  return word;
 }
 
 /**
@@ -331,6 +323,8 @@ export function openSearchPage() {
   let timer = 0;
   /** 查询竞态令牌：只接受最后一次查询的结果 */
   let seq = 0;
+  /** 当前渲染结果集：data-entry 索引直接对应这里，避免把展示序号当数据下标 */
+  let currentEntries = [];
   const content = `<div class="search-page">
     <div class="field">
       <label>输入英文或中文</label>
@@ -365,9 +359,11 @@ export function openSearchPage() {
     const mySeq = ++seq;
     const q = String(value || '').trim();
     if (!q) {
+      currentEntries = [];
       results.innerHTML = HINT_HTML;
       return;
     }
+    currentEntries = [];
 
     const settings = store.getState().settings;
     const zh = isZh(q);
@@ -400,7 +396,9 @@ export function openSearchPage() {
         .filter((w) => w.id !== aiEntry.localId)
         .slice(0, MAX_LOCAL_SIDE)
         .map((w) => normalize('local', w, q));
-      results.innerHTML = `<div class="search-tip">AI 结果</div><div class="search-cards">${[aiEntry, ...localEntries]
+      const entries = [aiEntry, ...localEntries];
+      currentEntries = entries;
+      results.innerHTML = `<div class="search-tip">AI 结果</div><div class="ui-list">${entries
         .map((e, i) => entryCardHTML(e, i))
         .join('')}</div>`;
       return;
@@ -411,8 +409,10 @@ export function openSearchPage() {
         aiError && (aiError.code === 'timeout' || aiError.code === 'error' || aiError.code === 'empty')
           ? '<div class="search-tip">AI 暂不可用，已回退本地词库</div>'
           : '';
-      results.innerHTML = `${tip}<div class="search-cards">${localWords
-        .map((w, i) => entryCardHTML(normalize('local', w, q), i))
+      const entries = localWords.map((w) => normalize('local', w, q));
+      currentEntries = entries;
+      results.innerHTML = `${tip}<div class="ui-list">${entries
+        .map((e, i) => entryCardHTML(e, i))
         .join('')}</div>`;
       return;
     }
@@ -423,7 +423,9 @@ export function openSearchPage() {
         const dict = await fetchDictionary(q);
         if (mySeq !== seq) return;
         if (dict) {
-          results.innerHTML = `<div class="search-cards">${entryCardHTML(normalize('dict', dict, q), 0)}</div>`;
+          const entry = normalize('dict', dict, q);
+          currentEntries = [entry];
+          results.innerHTML = `<div class="ui-list">${entryCardHTML(entry, 0)}</div>`;
           return;
         }
       } catch {
@@ -450,12 +452,12 @@ export function openSearchPage() {
   results?.addEventListener('click', (e) => {
     const t = e.target;
 
-    const toggle = t.closest ? t.closest('[data-entry-toggle]') : null;
-    if (toggle) {
-      const detail = toggle.closest('.search-card')?.querySelector('.entry-detail');
-      if (!detail) return;
-      detail.hidden = !detail.hidden;
-      toggle.setAttribute('aria-expanded', String(!detail.hidden));
+    const card = t.closest ? t.closest('[data-entry]') : null;
+    if (card) {
+      const entry = currentEntries[Number(card.dataset.entry)];
+      if (!entry) return;
+      const word = toWord(entry);
+      if (word) openWordDetail(word);
       return;
     }
 
@@ -475,13 +477,7 @@ export function openSearchPage() {
     const retry = t.closest ? t.closest('[data-retry]') : null;
     if (retry) {
       run(input?.value || '');
-      return;
     }
-
-    const target = t.closest ? t.closest('[data-word]') : null;
-    if (!target) return;
-    const word = ALL_WORDS.find((w) => w.id === target.dataset.word);
-    if (word) openWordDetail(word);
   });
 
   setTimeout(() => input?.focus(), 0);

@@ -192,9 +192,9 @@ export function detailHTML(word) {
           <button class="speak" data-say="uk">${icon('volume', 12)}UK</button>
         </div>
       </div>
-      <button class="icon-btn ${fav ? 'fav-on' : ''}" data-fav aria-label="收藏">
+      ${word.__virtual ? '' : `<button class="icon-btn ${fav ? 'fav-on' : ''}" data-fav aria-label="收藏">
         ${fav ? iconFilled('star', 19) : icon('star', 19)}
-      </button>
+      </button>`}
     </div>
 
     <div class="det-sec">
