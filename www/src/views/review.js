@@ -165,7 +165,7 @@ function heatmapHTML(days, todayKey) {
 
   return `<div class="rv-heat" role="img" aria-label="${esc(aria)}">
     <div class="rv-heat-body" aria-hidden="true">
-      <div class="rv-heat-wd"><span>一</span><span></span><span>三</span><span></span><span>五</span><span></span><span></span></div>
+      <div class="rv-heat-days"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>
       <div class="rv-heat-grid">${cellsHTML}</div>
     </div>
     <div class="rv-heat-foot">
@@ -192,14 +192,14 @@ function heatmapHTML(days, todayKey) {
  * 这个词记得越牢（FSRS 里对应更大的稳定度 S）。
  *
  * 区间为左闭右开：<1 / [1,7) / [7,21) / [21,60) / ≥60。
- * 即 interval = 7 落在「7–21 天」档，interval = 60 落在「>60 天」档（末端档含 60）。
+ * 即 interval = 7 落在「7–21 天」档，interval = 60 落在「≥60 天」档（末端档含 60）。
  */
 const DURA_TIERS = [
   { id: 'd0', name: '<1 天', hint: '刚学，最容易忘' },
   { id: 'd1', name: '1–7 天', hint: '短期记忆' },
   { id: 'd2', name: '7–21 天', hint: '正在转入长期' },
   { id: 'd3', name: '21–60 天', hint: '已进入长期' },
-  { id: 'd4', name: '>60 天', hint: '长期记忆' }
+  { id: 'd4', name: '≥60 天', hint: '长期记忆' }
 ];
 
 /**

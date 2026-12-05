@@ -434,7 +434,7 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 124px;
+  min-height: 156px;
   padding: 2px 0;
 }
 
@@ -1551,7 +1551,7 @@
 /* 矮屏（老机型 / 小屏横放）：只压行间距与题干留白，
    绝不压 audio 按钮的 96dp 触控区（无障碍底线高于排版美观） */
 @media (max-height: 700px) {
-  .cplay-stem { min-height: 106px; }
+  .cplay-stem { min-height: 150px; }
   .cplay-body { gap: 11px; }
   .cplay-zh { font-size: clamp(21px, 7vw, 28px); }
   .cq-opt { min-height: 50px; padding: 10px 13px; }

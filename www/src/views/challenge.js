@@ -624,16 +624,21 @@ export function createChallengeView(opts = {}) {
         </footer>
       </div>`;
 
-    /* 进度条：~220ms ease-out 滑到新位置（reduced-motion 下直接到位） */
+    /* 进度条：~220ms ease-out 滑到新位置（reduced-motion 下直接到位）
+       必须先把初始宽度落进布局再改：否则新建节点在同一帧内改宽度，
+       浏览器没有 before-change style，transition 不会触发（表现为瞬跳）。 */
     if (fromPct !== pct) {
-      if (reduceMotion()) {
-        const bar = root.querySelector('.cplay-progress i');
-        if (bar) bar.style.width = `${pct}%`;
-      } else {
-        requestAnimationFrame(() => {
-          const bar = root.querySelector('.cplay-progress i');
-          if (bar) bar.style.width = `${pct}%`;
-        });
+      const bar = root.querySelector('.cplay-progress i');
+      if (bar) {
+        if (reduceMotion()) {
+          bar.style.width = `${pct}%`;
+        } else {
+          void bar.offsetWidth; /* 强制一次布局提交 */
+          requestAnimationFrame(() => {
+            const live = root.querySelector('.cplay-progress i');
+            if (live) live.style.width = `${pct}%`;
+          });
+        }
       }
     }
 
@@ -1462,7 +1467,10 @@ export function createChallengeView(opts = {}) {
 
   function render() {
     syncSfx();
-    if (mode === 'playing' || mode === 'answered') {
+    /* answered 态必须保留当前 DOM：切到别的 tab 再回来时 main.js 会调 refresh，
+       若这里重绘会把已答的题重置成未作答，同一题被记两次分。 */
+    if (mode === 'answered' && round) return;
+    if (mode === 'playing') {
       if (round) renderPlaying();
       else renderLevelMap();
       return;

@@ -474,18 +474,31 @@ export function buildRound({ bookId, level = 1, qCount = 10, wrongOnly = false, 
   if (!source) {
     source = wrongOnly ? store.wrongWords().map((x) => x.word) : store.bookWords(book);
   }
-  /* 三种题型都需要英文拼写（zh2en 的选项 / audio 的发音），因此拼写为空也跳过 */
-  const usable = dedupeById((source || []).filter((w) => w && spellOf(w) && answerTextOf(w)));
+  /* 三种题型都需要英文拼写（zh2en 的选项 / audio 的发音），因此拼写为空也跳过。
+     释义还必须是真中文：词库里约有 30 个词的首义是 OCR 碎片（如 "（with"、"（struck"），
+     这类词作 zh2en 题干时不可答、作干扰项时会污染选项，统一在可用池里剔掉。 */
+  const HAS_CJK = /[\u4e00-\u9fff]/;
+  const cleanMeaning = (w) => {
+    const t = answerTextOf(w);
+    return Boolean(t) && HAS_CJK.test(t);
+  };
+  const usable = dedupeById((source || []).filter((w) => w && spellOf(w) && cleanMeaning(w)));
 
-  /* 干扰项池：用整本书，选项更像真实考试（错题池很小，否则干扰项全是同批词） */
+  /* 干扰项池：用整本书，选项更像真实考试（错题池很小，否则干扰项全是同批词）。
+     同样要剔除无中文释义的词，否则中文选项里会混进 "（with" 这种碎片。 */
   const distractorPool = (() => {
-    if (Array.isArray(pool)) return pool;
-    try {
-      const words = store.bookWords(book);
-      return words && words.length ? words : usable;
-    } catch (_) {
-      return usable;
-    }
+    const raw = (() => {
+      if (Array.isArray(pool)) return pool;
+      try {
+        const words = store.bookWords(book);
+        return words && words.length ? words : usable;
+      } catch (_) {
+        return usable;
+      }
+    })();
+    const clean = raw.filter((w) => w && spellOf(w) && cleanMeaning(w));
+    /* 兜底：清洗后不足 4 个就没法组干扰项，退回原池，保证四选一不塌 */
+    return clean.length >= OPTION_COUNT ? clean : raw;
   })();
 
   /* sample 已经随机排序；题目顺序即最终顺序，题型序列按这个顺序分配 */
