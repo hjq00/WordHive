@@ -6,14 +6,16 @@ import { planNotifications, peakStudyHour } from './core/notify-plan.js';
 import { createStudyView } from './views/study.js';
 import { createReviewView } from './views/review.js';
 import { createLibraryView } from './views/library.js';
-import { createAIView } from './views/ai.js';
+import { createChallengeView } from './views/challenge.js';
 import { createMeView } from './views/me.js';
 
+/* 底部导航固定 5 项：学习 / 复习 / 闯关 / 素材 / 我的，闯关居正中间。
+ * AI 已并入复习页（子页签），不再单列 tab（v1.5）。 */
 const TABS = [
   { id: 'study', name: '学习', icon: 'home' },
   { id: 'review', name: '复习', icon: 'refresh' },
+  { id: 'challenge', name: '闯关', icon: 'award' },
   { id: 'library', name: '素材', icon: 'book' },
-  { id: 'ai', name: 'AI', icon: 'sparkles' },
   { id: 'me', name: '我的', icon: 'user' }
 ];
 
@@ -67,14 +69,25 @@ function renderTabbar() {
   }
 }
 
+/** 深链 `?tab=ai` 需要在复习页创建时就把子页签指向「AI 学习」 */
+let pendingReviewSub = null;
+
 function makeView(tab) {
   // 学习页完成一组 → 去复习；复习页 / 收藏队列 / AI 本篇词汇完成一组 → 去学习。
   // 两边参数名不同，分别传对：study 与 me 用 onGoReview，review 与 ai 用 onGoStudy。
   const opts = { onGoReview: () => switchTab('review') };
   if (tab === 'study') return createStudyView({ ...opts, onBookChange: () => renderTabbar() });
-  if (tab === 'review') return createReviewView({ onGoStudy: () => switchTab('study') });
+  if (tab === 'review') {
+    /* review.js 契约：createReviewView({ onGoStudy, initialSub })
+     * 深链 ?tab=ai 时在**创建时**就把子页签定到 'ai'（方案 A，推荐）；
+     * 其余情况显式传 'overview'，不依赖默认值。 */
+    return createReviewView({
+      onGoStudy: () => switchTab('study'),
+      initialSub: pendingReviewSub === 'ai' ? 'ai' : 'overview'
+    });
+  }
+  if (tab === 'challenge') return createChallengeView({ ...opts, onGoStudy: () => switchTab('study') });
   if (tab === 'library') return createLibraryView();
-  if (tab === 'ai') return createAIView({ onGoStudy: () => switchTab('study') });
   return createMeView({ ...opts, onNotifyChange: refreshNotificationPlan });
 }
 
@@ -298,9 +311,53 @@ if (params.get('demo') === '1') store.seedDemo();
 if (params.get('dark') === '1') store.update((s) => { s.settings.dark = true; }, true);
 if (params.get('noanim') === '1') document.documentElement.classList.add('no-anim');
 
+/**
+ * 深链 `?tab=ai`：AI 已并入复习页，旧链接不能失效——
+ * 进复习 tab 并把子页签切到「AI 学习」。
+ *
+ * review.js 由另一位工程师重构，暴露的钩子形式未定，这里三种都试：
+ *   1) 视图对象上的 gotoAI() / setSub('ai')
+ *   2) window 上的 'wordhive:review-sub' 自定义事件（detail.sub = 'ai'）
+ *   3) window.__wordhive.gotoAI()
+ * 任一实现即可生效，都没实现时至少落到复习 tab 首屏，不会报错。
+ */
+function applyReviewSub() {
+  const rv = viewCache.get('review');
+  if (rv && typeof rv.gotoAI === 'function') {
+    rv.gotoAI();
+    return;
+  }
+  if (rv && typeof rv.setSub === 'function') {
+    rv.setSub('ai');
+    return;
+  }
+  try {
+    window.dispatchEvent(new CustomEvent('wordhive:review-sub', { detail: { sub: 'ai' } }));
+  } catch (_) {
+    /* 老 WebView 不支持 CustomEvent 构造时忽略 */
+  }
+  if (window.__wordhive && typeof window.__wordhive.gotoAI === 'function') window.__wordhive.gotoAI();
+}
+
+function openReviewAI() {
+  pendingReviewSub = 'ai';
+  if (current === 'review') {
+    applyReviewSub();
+  } else {
+    switchTab('review');
+  }
+  pendingReviewSub = null;
+  /* 视图若在 switchTab 里首次创建，它的子页签可能晚一帧才就绪 */
+  requestAnimationFrame(() => applyReviewSub());
+}
+
 applyTheme();
 const initialTab = params.get('tab');
-switchTab(TABS.some((t) => t.id === initialTab) ? initialTab : 'study');
+if (initialTab === 'ai') {
+  openReviewAI();
+} else {
+  switchTab(TABS.some((t) => t.id === initialTab) ? initialTab : 'study');
+}
 
 const deepWord = params.get('word');
 if (deepWord) {

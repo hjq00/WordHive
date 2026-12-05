@@ -1458,6 +1458,37 @@ svg { display: block; }
 .ai-tab span { display: block; font-size: 10.5px; color: var(--muted); margin-top: 2px; }
 .ai-tab.on span { color: var(--accent-ink); opacity: 0.8; }
 
+/* 目标词多选胶囊。历史上 .word-picker / .pick 一直没有样式，
+   词条会渲染成一串连在一起的裸文本；AI 页并入复习页后一并补上。
+   刻意不限制高度：否在页面里再套一层滚动，触屏上两段滚动互相抢手势。 */
+.word-picker { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 4px; }
+.pick {
+  max-width: 100%;
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 28px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background 0.16s var(--ease), color 0.16s, border-color 0.16s;
+}
+.pick.on {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.pick:active { transform: scale(0.97); }
+@media (prefers-reduced-motion: reduce) {
+  .pick { transition: none; }
+  .pick:active { transform: none; }
+}
+
 .field { margin-bottom: 12px; }
 .field > label { display: block; font-size: 11.5px; font-weight: 600; color: var(--muted); letter-spacing: 0.04em; margin-bottom: 6px; }
 .field select, .field input[type="text"], .field input[type="time"], .field input[type="number"], .field textarea {
@@ -1855,10 +1886,72 @@ svg { display: block; }
    与开始界面共用一套 token：surface 卡 + 1px 线 + radius-xl + shadow-md
    所有图表都是内联 SVG / 纯 CSS；数字统一 tabular-nums
    ============================================================ */
-.rv-page { display: flex; flex-direction: column; gap: 18px; }
+.rv-page {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  /* 页头已上移到 .rv-top（固定区），内容区自己补一段上边距 */
+  padding-top: 14px;
+}
 /* flex 容器里默认会压缩子项（导致该滚动的地方被压扁），显式关掉 */
 .rv-page > * { flex: none; }
-.rv-page .page-head { padding-bottom: 12px; }
+
+/* ---- 顶部固定区：标题行 + 两个子页签（复习概览 / AI 学习）。
+   刻意放在滚动容器外面：子页签永远可见，两根子页也各自独立滚动。 ---- */
+.rv-top {
+  flex: none;
+  z-index: 6;
+  padding: 20px 20px 0;
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(180%);
+  backdrop-filter: blur(var(--glass-blur)) saturate(180%);
+  border-bottom: 1px solid var(--glass-line);
+}
+.rv-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+}
+.rv-head h1 {
+  margin: 0;
+  font-size: 23px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+.rv-subtabs { display: flex; gap: 6px; padding-bottom: 10px; }
+.rv-subtab {
+  flex: none;
+  min-height: 32px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--muted);
+  transition: background 0.16s var(--ease), color 0.16s var(--ease), box-shadow 0.16s;
+}
+.rv-subtab[aria-selected="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+.rv-subtab:active { transform: scale(0.97); }
+@media (prefers-reduced-motion: reduce) {
+  .rv-subtab { transition: none; }
+  .rv-subtab:active { transform: none; }
+}
+
+/* AI 子页容器：与复习概览互斥 display 切换；本身是被嵌入的 createAIView，
+   隐藏它自己的页头（标题由上面的 .rv-subtab 表达），避免两层标题叠在一起 */
+.rv-ai-host {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.rv-ai-host .page-head { display: none; }
+.rv-ai-host .page { padding-top: 16px; }
 
 /* 桌面端：内容收窄到 720px 居中，图表卡两列 */
 @media (min-width: 768px) {
@@ -1922,15 +2015,10 @@ svg { display: block; }
 .rv-hero-actions .ui-btn.default { flex: 1 1 auto; }
 .rv-hero-actions .ui-btn.ghost { box-shadow: 0 0 0 1px var(--line-strong); }
 
-/* 甜甜圈底轨：SVG 结构不动，只用 CSS 把内联的 --surface-3 换成可见的 --line
-   （--surface-3 现在是半透明白，落在玻璃卡上会看不见） */
-.rv-donut > svg > circle:first-child { stroke: var(--line); }
-
 /* 环形进度（SVG，pathLength=100 直接写百分比） */
 .rv-ring { position: relative; flex: none; }
 .rv-ring svg { width: 100%; height: 100%; }
-.rv-ring-label,
-.rv-donut-label {
+.rv-ring-label {
   position: absolute;
   inset: 0;
   display: flex;
@@ -1950,10 +2038,11 @@ svg { display: block; }
 }
 .rv-ring-label span { font-size: 9.5px; color: var(--muted); letter-spacing: 0.02em; }
 
-/* ---- 指标行：一条实心细卡 + 细分割线。
+/* ---- 指标行：一条实心细卡 + 细分割线（4 项）。
    刻意不玻璃化：这是一条高频阅读的窄条，实心底更能保住小字对比度。 ---- */
 .rv-metrics {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
   align-items: center;
   padding: 13px 6px;
   border-radius: var(--radius-lg);
@@ -1968,6 +2057,8 @@ svg { display: block; }
   align-items: center;
   gap: 2px;
 }
+/* 分割线用相邻兄弟的左边框，不再往 HTML 里塞空 <i> */
+.rv-metric + .rv-metric { border-left: 1px solid var(--line); }
 .rv-metric b {
   font-size: 18px;
   font-weight: 620;
@@ -1980,7 +2071,6 @@ svg { display: block; }
 .rv-metric b.is-good { color: var(--accent); }
 .rv-metric b.is-bad { color: var(--rose); }
 .rv-metric span { font-size: 10.5px; color: var(--muted); letter-spacing: 0.01em; }
-.rv-div { flex: none; width: 1px; height: 24px; background: var(--line); }
 
 /* ============ 图表卡组（移动单列 / 桌面两列） ============ */
 .rv-grid { display: grid; grid-template-columns: 1fr; gap: 14px; }
@@ -2016,40 +2106,71 @@ svg { display: block; }
 .rv-card-key .k-nw { background: var(--accent); }
 .rv-card-key .k-rv { background: var(--sky); }
 
-/* ---- 掌握分布：甜甜圈 + 数值/占比图例 ---- */
-.rv-mastery { display: flex; align-items: center; gap: 16px; }
-.rv-donut { position: relative; flex: none; aspect-ratio: 1 / 1; max-width: 38%; }
-.rv-donut svg { width: 100%; height: 100%; }
-.rv-donut-label b {
-  font-size: 20px;
-  font-weight: 640;
-  line-height: 1.1;
-  letter-spacing: -0.02em;
-  font-variant-numeric: tabular-nums;
-  color: var(--ink);
-}
-.rv-donut-label span { font-size: 9.5px; color: var(--muted); }
-.rv-legend { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 7px; }
-.rv-lg-row { display: flex; align-items: center; gap: 8px; font-size: 11.5px; }
-.rv-lg-row i { flex: none; width: 8px; height: 8px; border-radius: 2px; }
-.rv-lg-name { color: var(--ink-2); white-space: nowrap; }
-.rv-lg-val {
-  margin-left: auto;
-  font-size: 12px;
-  font-weight: 620;
-  font-variant-numeric: tabular-nums;
-  color: var(--ink);
-}
-.rv-lg-pct {
-  width: 34px;
-  text-align: right;
+/* ---- 学习热力图（5 列 × 7 行，GitHub 贡献图式） ----
+   深浅只用 --accent 的不同透明度：跟随浅 / 深 / 蓝 / 灰四种主题，不写死颜色。 */
+.rv-heat-card { gap: 12px; }
+.rv-heat-scope {
+  flex: none;
   font-size: 10.5px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
+.rv-heat { display: flex; flex-direction: column; gap: 10px; }
+.rv-heat-body { display: flex; align-items: flex-start; gap: 8px; }
+/* 星期标签列：只标 一 / 三 / 五，行高与格子严格对齐 */
+.rv-heat-wd {
+  flex: none;
+  display: grid;
+  grid-template-rows: repeat(7, 14px);
+  gap: 3px;
+  font-size: 9.5px;
+  line-height: 14px;
+  color: var(--muted);
+}
+.rv-heat-grid {
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(5, 14px);
+  grid-template-rows: repeat(7, 14px);
+  grid-auto-flow: column;
+  gap: 3px;
+}
+.rv-heat-cell {
+  display: block;
+  width: 14px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--line);
+}
+/* 窗口外的格子（首列偏早 / 最后一列今天之后）：透明占位，不参与读数 */
+.rv-heat-cell.is-void { background: transparent; }
+.rv-heat-cell.lv1 { background: color-mix(in srgb, var(--accent) 28%, transparent); }
+.rv-heat-cell.lv2 { background: color-mix(in srgb, var(--accent) 52%, transparent); }
+.rv-heat-cell.lv3 { background: color-mix(in srgb, var(--accent) 75%, transparent); }
+.rv-heat-cell.lv4 { background: var(--accent); }
+.rv-heat-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.rv-heat-range { font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.rv-heat-legend { display: flex; align-items: center; gap: 3px; }
+.rv-heat-legend .rv-heat-cell { width: 10px; height: 10px; }
+.rv-heat-cap { font-size: 9.5px; color: var(--muted); }
+.rv-heat-legend .rv-heat-cap:first-child { margin-right: 3px; }
+.rv-heat-legend .rv-heat-cap:last-child { margin-left: 3px; }
 
-/* 全书进度（未学量用这条细条表示，而不是塞进环形） */
-.rv-progress { display: flex; flex-direction: column; gap: 6px; }
+/* 全书进度（未学量用这条细条表示，而不是塞进环形）
+   挂在正确率卡底部，用一条发丝线把它和上面的 7 天柱分开 */
+.rv-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
 .rv-progress-track {
   height: 6px;
   border-radius: 999px;
@@ -2070,8 +2191,8 @@ svg { display: block; }
   font-variant-numeric: tabular-nums;
 }
 
-/* ---- 正确率：大号百分比 + 最近 7 天迷你柱 ---- */
-.rv-acc-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
+/* ---- 正确率：大号百分比 + 比上周趋势 + 最近 7 天迷你柱 + 全书进度条 ---- */
+.rv-acc-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
 .rv-acc-num {
   font-size: 30px;
   font-weight: 640;
@@ -2082,6 +2203,25 @@ svg { display: block; }
 }
 .rv-acc-num.is-empty { font-size: 15px; font-weight: 600; letter-spacing: 0; color: var(--muted); }
 .rv-acc-hint { font-size: 11px; color: var(--muted); }
+/* 趋势胶囊：涨用主色、跌用警示色，只在文字与底色上做区分，不新增色板 */
+.rv-acc-trend {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 550;
+  line-height: 1.5;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  background: var(--surface-3);
+  color: var(--ink-2);
+}
+.rv-acc-trend.is-up { background: var(--accent-soft); color: var(--accent-ink); }
+.rv-acc-trend.is-down { background: var(--rose-soft); color: var(--rose); }
+.rv-acc-trend.is-flat { background: var(--line); color: var(--ink-2); }
+.rv-acc-trend.is-none { background: transparent; color: var(--muted); box-shadow: 0 0 0 1px var(--line); }
 .acc-bars { display: flex; align-items: flex-end; gap: 6px; height: 54px; }
 .acc-col {
   flex: 1;
@@ -2201,9 +2341,15 @@ svg { display: block; }
   .rv-hero-num { font-size: 36px; }
   .rv-metric b { font-size: 16px; }
   .rv-metric span { font-size: 10px; }
-  .rv-mastery { gap: 12px; }
-  .rv-lg-row { gap: 6px; font-size: 11px; }
   .rv-card { padding: 15px; gap: 12px; }
+  .rv-heat-grid {
+    grid-template-columns: repeat(5, 12px);
+    grid-template-rows: repeat(7, 12px);
+  }
+  .rv-heat-wd { grid-template-rows: repeat(7, 12px); line-height: 12px; }
+  .rv-heat-cell { width: 12px; height: 12px; }
+  .rv-heat-legend .rv-heat-cell { width: 9px; height: 9px; }
+  .rv-acc-trend { font-size: 10px; padding: 2px 7px; }
 }
 
 /* ---- 搜词 ---- */

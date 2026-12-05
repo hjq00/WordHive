@@ -1,0 +1,1367 @@
+/**
+ * 闯关模式样式（v1.5）
+ *
+ * 独立文件：不与 `style.css`（另一位工程师在改复习页图表）互相覆盖。
+ * 引入顺序在 style.css / app.css 之后，因此这里可以安全地补语义色与局部组件样式。
+ *
+ * 设计约束（来自 CHALLENGE_MODE_PROMPT 6.4 的 impeccable 工艺底线）：
+ *   - 沿用 App 现有玻璃拟态世界与主题 token，只「加入」不「重设计」；
+ *   - 正确/错误是固定语义色，**不复用 --accent**（主题可切蓝/灰，绿必须是绿）；
+ *   - 每个容器只声明一次 elevation（要么 1px 描边，要么阴影）；
+ *   - 唯一 authored moment = 答对/答错那一下 + 结算星级逐颗点亮，≤ 400ms；
+ *   - 尊重 prefers-reduced-motion；焦点圈、滚动条也随主题取色。
+ */
+
+/* ============================================================
+   1. 固定语义色（正确 / 错误）
+   ============================================================ */
+
+:root {
+  --success: #1E8A5F;
+  --success-soft: rgba(30, 138, 95, .14);
+  --success-ink: #146A47;
+  --danger: var(--rose);
+  --danger-soft: var(--rose-soft);
+  --danger-ink: #8E3A32;
+}
+
+[data-theme="dark"] {
+  --success: #5FD0A0;
+  --success-soft: rgba(95, 208, 160, .16);
+  --success-ink: #8FE0BB;
+  --danger-ink: #F0A79D;
+}
+
+/* ============================================================
+   2. 页面骨架
+   ============================================================ */
+
+.challenge-page {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  padding: max(6px, env(safe-area-inset-top, 0px)) 0 0;
+}
+
+/* 顶部栏（地图 / 错题本共用） */
+.ch-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 20px 10px;
+}
+
+.ch-head-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.ch-head-main b {
+  font-size: 21px;
+  letter-spacing: -0.2px;
+  color: var(--ink);
+}
+
+.ch-head-sub {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.ch-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+/* ============================================================
+   3. 关卡地图
+   ============================================================ */
+
+.challenge-map {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.map-tools {
+  display: flex;
+  gap: 7px;
+  padding: 0 18px 10px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.map-tools::-webkit-scrollbar {
+  display: none;
+}
+
+.map-tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  transition: transform .12s ease-out, background-color .16s ease-out;
+}
+
+.map-tool.accent {
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.map-tool:active {
+  transform: scale(.96);
+}
+
+.map-tool i {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--rose);
+  color: #fff;
+  font-size: 10.5px;
+  font-style: normal;
+}
+
+/* 滚动容器：纵向惯性滚动，横向不溢 */
+.map-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior-y: contain;
+  padding: 0 14px 24px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+.map-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.map-scroll::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border-radius: 999px;
+}
+
+.map-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.map-path {
+  position: relative;
+  width: 100%;
+}
+
+/* 蜿蜒藤蔓：描边只随主题走，不做彩色渐变 */
+.map-vine {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.map-vine path {
+  fill: none;
+  stroke: var(--accent-soft);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-dasharray: 2 0;
+}
+
+/* ---- 分区标签 ---- */
+.map-region {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  text-align: center;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.map-region span {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+  letter-spacing: .4px;
+}
+
+.map-region em {
+  font-size: 10.5px;
+  font-style: normal;
+  color: var(--muted);
+}
+
+.map-region.is-locked span,
+.map-region.is-locked em {
+  color: var(--muted);
+  opacity: .75;
+}
+
+/* ---- 关卡节点 ---- */
+.map-node {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 76px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.node-badge {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow-sm);
+  transition: transform .16s ease-out, box-shadow .16s ease-out, border-color .16s ease-out;
+}
+
+.node-num {
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -.3px;
+  color: var(--ink);
+}
+
+.node-lock {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+
+/* 未解锁：灰化 + 半透明，锁形图标是非颜色信号 */
+.map-node.is-locked {
+  opacity: .55;
+}
+
+.map-node.is-locked .node-badge {
+  background: var(--surface-3);
+  border-color: var(--line);
+  box-shadow: none;
+  border-style: dashed;
+}
+
+.map-node.is-locked .node-num {
+  color: var(--muted);
+}
+
+/* 当前关：比邻居大一圈 + accent 描边 + 轻微呼吸 */
+.map-node.is-current .node-badge {
+  width: 56px;
+  height: 56px;
+  border: 2px solid var(--accent);
+  background: var(--surface);
+  box-shadow: 0 0 0 5px var(--accent-soft);
+  animation: node-breathe 2.6s ease-in-out infinite;
+}
+
+.map-node.is-current .node-num {
+  font-size: 18px;
+  color: var(--accent-ink);
+}
+
+@keyframes node-breathe {
+  0%, 100% { box-shadow: 0 0 0 5px var(--accent-soft); }
+  50% { box-shadow: 0 0 0 9px var(--accent-soft); }
+}
+
+/* 满星：琥珀微光 + 额外小星标记（色觉障碍也能看出满星） */
+.map-node.is-perfect .node-badge {
+  border-color: var(--amber);
+  background: color-mix(in srgb, var(--amber-soft) 60%, var(--surface));
+}
+
+.map-node.is-perfect .node-badge::after {
+  content: "";
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--amber);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--amber-soft) 70%, transparent);
+}
+
+.node-stars-empty {
+  font-size: 10px;
+  color: var(--muted);
+  letter-spacing: .2px;
+}
+
+.star-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  line-height: 1;
+}
+
+.star-row .star-on {
+  color: var(--amber);
+}
+
+.star-row .star-off {
+  color: color-mix(in srgb, var(--muted) 55%, transparent);
+}
+
+.node-tag {
+  font-size: 10px;
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+  border-radius: 999px;
+  padding: 1px 7px;
+  letter-spacing: .3px;
+}
+
+.map-node:active .node-badge {
+  transform: scale(.94);
+}
+
+.map-node:focus-visible {
+  outline: none;
+}
+
+.map-node:focus-visible .node-badge {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+/* ============================================================
+   4. 答题（playing / answered）
+   ============================================================ */
+
+.cplay {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  padding: 0 18px calc(12px + env(safe-area-inset-bottom, 0px));
+}
+
+.cplay-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0 14px;
+  flex: none;
+}
+
+.cplay-progress {
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.cplay-progress i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width .24s ease-out;
+}
+
+.cplay-count {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.cplay-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 18px;
+}
+
+.cplay-word {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0 2px;
+}
+
+.cplay-word-text {
+  font-size: clamp(32px, 11vw, 44px);
+  line-height: 1.1;
+  letter-spacing: -1px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+
+.cplay-word-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cplay-ph {
+  font-size: 13px;
+  color: var(--muted);
+  letter-spacing: .2px;
+}
+
+.cplay-speak {
+  width: 32px;
+  height: 32px;
+}
+
+.cplay-hint {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 22px;
+  font-size: 12.5px;
+  color: var(--sky);
+}
+
+.cplay-hint[hidden] {
+  display: none;
+}
+
+.cplay-options {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 4px;
+}
+
+/* ---- 选项 ---- */
+.cq-opt {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 56px;
+  padding: 12px 14px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  text-align: left;
+  font-size: 16px;
+  line-height: 1.45;
+  transition: background-color .18s ease-out, border-color .18s ease-out, transform .12s ease-out, opacity .18s;
+}
+
+.cq-opt:active {
+  transform: scale(.985);
+}
+
+.cq-opt:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.cq-key {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.cq-txt {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.cq-mark {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+}
+
+/* 答对 */
+.cq-opt.is-correct {
+  background: var(--success-soft);
+  border-color: var(--success);
+  color: var(--success-ink);
+}
+
+.cq-opt.is-correct .cq-key {
+  background: color-mix(in srgb, var(--success) 18%, transparent);
+  border-color: var(--success);
+  color: var(--success-ink);
+}
+
+.cq-opt.is-correct .cq-mark {
+  color: var(--success);
+}
+
+/* 答错 */
+.cq-opt.is-wrong {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+  color: var(--danger-ink);
+}
+
+.cq-opt.is-wrong .cq-key {
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+  border-color: var(--danger);
+  color: var(--danger-ink);
+}
+
+.cq-opt.is-wrong .cq-mark {
+  color: var(--danger);
+}
+
+.cq-opt.is-faded {
+  opacity: .42;
+}
+
+.cq-opt.is-removed {
+  opacity: .28;
+  text-decoration: line-through;
+}
+
+.cq-opt.is-locked {
+  pointer-events: none;
+}
+
+.cplay-feedback {
+  min-height: 22px;
+  display: flex;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.cplay-feedback .is-good {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--success-ink);
+}
+
+.cplay-feedback .is-bad {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--danger-ink);
+}
+
+.cplay-foot {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 12px;
+}
+
+.cq-tools {
+  display: flex;
+  gap: 8px;
+}
+
+.cq-tools.is-off {
+  justify-content: center;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.cq-tools.is-off span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.cq-tool {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-height: 44px;
+  padding: 6px 4px;
+  border-radius: 12px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1.25;
+}
+
+.cq-tool i {
+  font-size: 10px;
+  font-style: normal;
+  color: var(--muted);
+}
+
+.cq-tool:active {
+  transform: scale(.97);
+}
+
+.cq-tool[disabled] {
+  opacity: .4;
+  pointer-events: none;
+}
+
+/* ============================================================
+   5. 结算
+   ============================================================ */
+
+.cresult {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 20px calc(20px + env(safe-area-inset-bottom, 0px));
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+.cresult-head {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  text-align: center;
+  padding: 8px 0 6px;
+}
+
+.cresult-level {
+  font-size: 12px;
+  color: var(--muted);
+  letter-spacing: .4px;
+}
+
+.cresult-title {
+  font-size: 24px;
+  letter-spacing: -.4px;
+  color: var(--ink);
+}
+
+.cresult-title.good { color: var(--success-ink); }
+.cresult-title.warn { color: var(--amber); }
+.cresult-title.bad { color: var(--danger-ink); }
+
+.cresult-text {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+
+.cresult-stars {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  padding: 10px 0 4px;
+}
+
+/* 错题练习不计星：用一句静态说明替代星级行，与「不计星」文案保持一致 */
+.cresult-practice {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  margin: 10px 0 4px;
+  padding: 8px 12px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.cresult-star {
+  display: flex;
+  color: color-mix(in srgb, var(--muted) 35%, transparent);
+  transform: scale(.85);
+  transition: transform .26s cubic-bezier(.2, .9, .25, 1), color .26s ease-out;
+}
+
+.cresult-star.is-on {
+  color: var(--amber);
+  transform: scale(1.1);
+  filter: drop-shadow(0 2px 6px color-mix(in srgb, var(--amber) 32%, transparent));
+}
+
+.cresult-record {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  padding: 2px 0 12px;
+}
+
+.cresult-metrics {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  margin-bottom: 14px;
+}
+
+.cresult-metric {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  flex: 1;
+}
+
+.cresult-metric b {
+  font-size: 17px;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.cresult-metric span {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.cresult-div {
+  width: 1px;
+  height: 24px;
+  background: var(--line);
+  flex: none;
+}
+
+.cresult-hint {
+  text-align: center;
+  margin: -6px 0 12px;
+}
+
+.cresult-sub {
+  font-size: 12px;
+  color: var(--muted);
+  padding: 2px 2px 8px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.cresult-sub.is-good {
+  color: var(--success-ink);
+}
+
+.cresult-wrong {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.cresult-wrong-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 11px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  text-align: left;
+}
+
+.cresult-wrong-item b {
+  font-size: 14px;
+  color: var(--ink);
+  flex: none;
+  line-height: 1.5;
+}
+
+/* 中文释义常常很长：两行截断，避免把卡片撑成多行参差不齐 */
+.cresult-wrong-item span {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.cresult-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding-bottom: 6px;
+}
+
+/* ============================================================
+   6. 错题本
+   ============================================================ */
+
+.cwrong {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.cwrong-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 18px 12px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+.cwrong-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  text-align: left;
+}
+
+.cwrong-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cwrong-main b {
+  font-size: 15px;
+  color: var(--ink);
+}
+
+/* span 默认是 inline，overflow/ellipsis 对它无效；必须转成块级才截得住 */
+.cwrong-main span {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.cwrong-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  flex: none;
+}
+
+.cwrong-meta em {
+  font-size: 11.5px;
+  font-style: normal;
+  color: var(--rose);
+  background: var(--rose-soft);
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+
+.cwrong-meta i {
+  font-size: 10.5px;
+  font-style: normal;
+  color: var(--muted);
+}
+
+.cwrong-actions {
+  flex: none;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  padding: 10px 18px calc(14px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--line);
+  background: var(--surface-3);
+  backdrop-filter: blur(6px);
+}
+
+.cwrong-actions .btn {
+  min-height: 44px;
+}
+
+.cwrong-actions .btn.danger {
+  color: var(--rose);
+}
+
+/* ============================================================
+   7. 奖励二级页（扭蛋 / 记忆树 / 商店）
+   ============================================================ */
+
+.creward {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 0 calc(16px + env(safe-area-inset-bottom, 0px));
+}
+
+.creward .card {
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.creward-hero {
+  margin: 4px 16px 12px;
+  padding: 16px;
+}
+
+.creward-hero-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.creward-k {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.creward-coins {
+  font-size: 24px;
+  color: var(--amber);
+  letter-spacing: -.3px;
+}
+
+.creward-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.creward-side b {
+  color: var(--ink);
+}
+
+.creward-pity {
+  margin: 14px 0 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.creward-pity i {
+  display: block;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.creward-pity i em {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--sky);
+}
+
+/* 精灵图鉴 */
+.cspirit-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 10px;
+  padding: 4px 16px 12px;
+}
+
+.cspirit {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 10px 8px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  text-align: center;
+}
+
+.cspirit.is-locked {
+  opacity: .55;
+}
+
+.cspirit.is-locked .cspirit-art {
+  filter: grayscale(1);
+}
+
+.cspirit.is-equipped {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.cspirit-art {
+  width: 44px;
+  height: 44px;
+}
+
+.cspirit-art svg {
+  width: 100%;
+  height: 100%;
+}
+
+.cspirit-name {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.cspirit-name em {
+  font-size: 10px;
+  font-style: normal;
+}
+
+.cspirit-desc {
+  margin: 0;
+  font-size: 10.5px;
+  color: var(--muted);
+  line-height: 1.45;
+  min-height: 28px;
+}
+
+.cspirit .chip-btn {
+  width: 100%;
+  justify-content: center;
+  font-size: 11px;
+  min-height: 30px;
+}
+
+/* 记忆树 */
+.ctree {
+  margin: 6px 16px 10px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.ctree-art {
+  width: 120px;
+  height: 130px;
+}
+
+.ctree-art svg {
+  width: 100%;
+  height: 100%;
+}
+
+.ctree-name {
+  font-size: 15px;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.ctree-bar {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.ctree-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.ctree-stats {
+  display: flex;
+  gap: 12px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.ctree-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 16px 12px;
+}
+
+/* 商店 */
+.creward-top {
+  display: flex;
+  gap: 8px;
+  padding: 4px 16px 8px;
+}
+
+.creward-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 0 16px 10px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.creward-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.creward-tabs button {
+  flex: none;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.creward-tabs button.on {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+  color: var(--accent-ink);
+}
+
+.cshop-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 10px;
+  padding: 0 16px;
+}
+
+.cshop-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 12px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.cshop-card.is-on {
+  border-color: var(--accent);
+}
+
+.cshop-art {
+  height: 54px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-2);
+}
+
+.cshop-art svg {
+  width: 46px;
+  height: 46px;
+}
+
+.cshop-name {
+  font-size: 13px;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.cshop-desc {
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.5;
+  min-height: 32px;
+}
+
+.cshop-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.cshop-card .chip-btn {
+  justify-content: center;
+  min-height: 32px;
+}
+
+/* 幸运翻牌：CSS 3D flip */
+.cflip {
+  margin: 6px 16px 12px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.cflip-card {
+  position: relative;
+  width: 120px;
+  height: 156px;
+  perspective: 700px;
+  transform-style: preserve-3d;
+  transition: transform .5s cubic-bezier(.2, .8, .3, 1);
+}
+
+.cflip-card.is-flipped {
+  transform: rotateY(180deg);
+}
+
+.cflip-back,
+.cflip-front {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 14px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  backface-visibility: hidden;
+  font-size: 30px;
+  color: var(--amber);
+}
+
+.cflip-front {
+  transform: rotateY(180deg);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  text-align: center;
+  padding: 10px;
+  line-height: 1.5;
+}
+
+/* 答题/结算标题等小工具 */
+.ch-qcount {
+  padding: 4px 0 6px;
+}
+
+.ch-sheet-tip {
+  margin: 0 0 14px;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+
+.ch-qcount-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 9px;
+}
+
+.ch-qcount-opt {
+  min-height: 46px;
+  border-radius: 12px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 14px;
+}
+
+.ch-qcount-opt.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+/* ============================================================
+   8. 窄屏 / 无障碍 / 减少动效
+   ============================================================ */
+
+@media (max-width: 380px) {
+  .ch-head { padding-left: 16px; padding-right: 16px; }
+  .map-tools { padding-left: 14px; padding-right: 14px; }
+  .map-scroll { padding-left: 8px; padding-right: 8px; }
+  /* 交错幅度收窄，避免 360px 下节点越过容器边缘 */
+  .map-node { width: 68px; }
+  .node-badge { width: 44px; height: 44px; }
+  .map-node.is-current .node-badge { width: 52px; height: 52px; }
+  .cq-opt { font-size: 16px; min-height: 54px; }
+  .cspirit-grid { grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); }
+  .cshop-grid { grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .map-node.is-current .node-badge { animation: none; }
+  .cresult-star,
+  .cq-opt,
+  .cplay-progress i { transition: none; }
+  .cflip-card { transition: none; }
+  .cresult-star.is-on { transform: none; }
+}
+
+/* 焦点圈：键盘可达 */
+.cq-opt:focus-visible,
+.map-tool:focus-visible,
+.cwrong-item:focus-visible,
+.cresult-wrong-item:focus-visible,
+.creward-tabs button:focus-visible,
+.ch-qcount-opt:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

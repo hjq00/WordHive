@@ -21,6 +21,9 @@ export function createMeView({ onGoReview, onNotifyChange } = {}) {
     const stats = store.stats();
     const book = store.currentBook();
     const progress = store.bookProgress();
+    /* 闯关设置与汇总：与闯关页读同一份 settings / challengeState */
+    const challenge = store.challengeSummary();
+    const chSet = store.challengeSettings();
     const notifOn = notifState.display === 'granted';
     const notifPerm = notifState.display;
     const notifHint = notifState.native
@@ -50,6 +53,9 @@ export function createMeView({ onGoReview, onNotifyChange } = {}) {
         </div>
         <div class="desc" style="color:var(--muted);margin-top:8px;position:relative;z-index:1">
           今日新学 ${stats.today.learn} · 复习 ${stats.today.review} · 待复习 ${stats.dueCount}
+        </div>
+        <div class="desc" style="color:var(--muted);margin-top:4px;position:relative;z-index:1">
+          闯关 ${challenge.total} ★ / ${challenge.maxStars} · ${esc(challenge.title.name)} · 星币 ✦ ${challenge.coins}
         </div>
       </section>
 
@@ -121,6 +127,16 @@ export function createMeView({ onGoReview, onNotifyChange } = {}) {
         <div class="setting">
           <div class="lbl"><b>显示停留计时</b><span>词卡右上角的判定环</span></div>
           <button class="switch ${s.showDwell ? 'on' : ''}" data-switch="showDwell" aria-label="显示停留计时"></button>
+        </div>
+        <div class="setting">
+          <div class="lbl"><b>闯关每关题数</b><span>一关几道题；与闯关页内的设置同步</span></div>
+          <select data-challenge-qcount style="width:90px;padding:7px 8px;border-radius:9px;border:1px solid var(--line-strong);background:var(--surface);font-size:12.5px">
+            ${store.CHALLENGE_QCOUNTS.map((n) => `<option value="${n}" ${chSet.qCount === n ? 'selected' : ''}>${n} 题</option>`).join('')}
+          </select>
+        </div>
+        <div class="setting">
+          <div class="lbl"><b>闯关音效</b><span>答对 / 答错提示音；与「换词自动朗读」互相独立</span></div>
+          <button class="switch ${chSet.sound ? 'on' : ''}" data-challenge-sound aria-label="闯关音效"></button>
         </div>
         <div class="setting">
           <div class="lbl"><b>深色模式</b><span>夜间背词更护眼</span></div>
@@ -217,7 +233,7 @@ export function createMeView({ onGoReview, onNotifyChange } = {}) {
       <div class="card" style="padding:16px">
         <div class="row between" style="align-items:baseline">
           <b style="font-size:16px;letter-spacing:0.2px">WordHive</b>
-          <span class="tiny muted">v1.4.0</span>
+          <span class="tiny muted">v1.5.0</span>
         </div>
         <p class="small" style="margin:6px 0 10px;line-height:1.7">把单词酿成记忆。</p>
         <p class="tiny muted" style="margin:0;line-height:1.75">
@@ -278,6 +294,18 @@ export function createMeView({ onGoReview, onNotifyChange } = {}) {
       const v = Math.max(5, Math.min(100, Number(e.target.value) || 20));
       store.setSetting('dailyNew', v);
       toast(`每日新词设为 ${v}`);
+      render();
+    });
+    /* 闯关设置：写的是同一份 settings.challenge，闯关页读到的立刻就是新值 */
+    el.querySelector('[data-challenge-qcount]')?.addEventListener('change', (e) => {
+      const n = store.setChallengeSetting('qCount', Number(e.target.value));
+      toast(`闯关每关题数设为 ${n} 题`);
+      render();
+    });
+    el.querySelector('[data-challenge-sound]')?.addEventListener('click', () => {
+      const next = !store.challengeSettings().sound;
+      store.setChallengeSetting('sound', next);
+      toast(next ? '闯关音效已开启' : '闯关音效已关闭');
       render();
     });
     el.querySelector('[data-remind]')?.addEventListener('change', async (e) => {

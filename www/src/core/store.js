@@ -1,5 +1,20 @@
 import { BOOKS, ALL_WORDS, WORD_MAP, getBook } from '../data/books.js';
 import { DAY, blankCard, schedule, retention, stateLabel, migrateCard } from './srs.js';
+import {
+  SPIRITS,
+  spiritById,
+  DRAW_COST,
+  PITY_MAX,
+  DUST_COST,
+  RARITY,
+  TREE,
+  FLIP,
+  TOOLS,
+  COSMETICS,
+  MAX_STARS,
+  titleOf
+} from '../data/rewards.js';
+import { starsOf, isPassed, MAX_LEVELS, levelStars } from './challenge.js';
 
 const KEY = 'wordhive.app.v1';
 const round = (v, n) => { const p = 10 ** n; return Math.round(v * p) / p; };
@@ -32,14 +47,37 @@ const DEFAULTS = {
     /* 仅在有到期词时提醒：默认关，清完复习的日子仍保留一条基线提醒，避免用户彻底失联 */
     notifyOnlyDue: false,
     /* 是否已经在启动时走过一次通知授权流程：true 后不再自动弹系统权限框 */
-    notifyAsked: false
+    notifyAsked: false,
+    /* 闯关模式设置：与 settings 其余项同源持久化（闯关页与「我的」双向同步） */
+    challenge: {
+      qCount: 10, // 每关题数：5 / 10 / 15 / 20 / 30
+      sound: true // 对/错音效开关，与全局 autoSpeak（读单词）互相独立
+    }
   },
   cards: {},
   favs: [],
   days: {},
   lastRemind: '',
   notifyLog: [],
-  demo: false
+  demo: false,
+  /* 闯关模式数据：关卡星（成就，不可消费）+ 星币（流通）+ 收集与养成 */
+  challengeState: {
+    levels: {}, // { '1': { stars, bestAccuracy, attempts, lastAt } }
+    history: [], // 最近 20 次关卡记录
+    coins: 0, // 星币余额
+    coinDay: '', // 星币每日计数归属日（dateKey）
+    coinDaily: { review: 0, firstClear: 0, reviewWords: 0 }, // 当日已领次数 / 已清复习词数
+    coinLog: [], // 星币流水，便于排查
+    spirits: {}, // { [spiritId]: { count, obtainedAt } }
+    spiritDust: 0, // 精灵碎片
+    pity: 0, // 扭蛋保底计数，满 10 必出稀有及以上
+    equippedSpirit: '', // 当前出战精灵 id（同时只生效 1 只）
+    tree: { water: 0, sun: 0, growth: 0, stage: 0, lastHarvest: '' },
+    ownedCosmetics: [], // 已购装扮 id
+    equipped: { vine: 'default', sfx: 'default', fx: 'default' },
+    flipDay: '', // 幸运翻牌归属日
+    flipFreeUsed: false // 当日免费翻是否已用
+  }
 };
 
 /** 老用户可能存了空串 base/model：合并后补回默认值，密钥永远不设默认 */
@@ -57,6 +95,134 @@ function migrateState(s) {
   s.version = 2;
 }
 
+/** 每关题数的合法档位（闯关页与「我的」共用，避免两处写死） */
+export const CHALLENGE_QCOUNTS = [5, 10, 15, 20, 30];
+
+/** 非负整数，脏数据一律归零 */
+const int0 = (v) => {
+  const n = Math.round(Number(v) || 0);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+};
+
+/** 取字符串，非字符串一律回落到兜底值 */
+const str = (v, fallback = '') => (typeof v === 'string' ? v : fallback);
+
+/**
+ * 老版本可能存了 `passedLevels: N`（已通关数）。
+ * 换算成前 N 关各 2 星 —— 至少保住用户进度，不要直接丢弃。
+ * @param {number} passed
+ * @returns {object} levels
+ */
+function migratePassedLevels(passed) {
+  const n = Math.min(MAX_LEVELS, Math.max(0, Math.round(Number(passed) || 0)));
+  const levels = {};
+  for (let i = 1; i <= n; i += 1) {
+    levels[String(i)] = { stars: 2, bestAccuracy: 0.6, attempts: 1, lastAt: 0 };
+  }
+  return levels;
+}
+
+/**
+ * 补齐 / 归一闯关相关字段（老存档、旧备份、手工改坏的 JSON 都要能进来）。
+ * 只做「缺什么补什么 + 脏值归一」，不猜测用户意图、不丢进度。
+ *
+ * @param {object} target 完整 state（会被原地补字段）
+ * @returns {object} 同一个 target
+ */
+function withChallengeDefaults(target) {
+  const s = target || {};
+  /* ---- settings.challenge ---- */
+  const settings = s.settings || (s.settings = {});
+  const rawChallenge = settings.challenge && typeof settings.challenge === 'object' ? settings.challenge : {};
+  const qCount = CHALLENGE_QCOUNTS.includes(Number(rawChallenge.qCount)) ? Number(rawChallenge.qCount) : 10;
+  settings.challenge = { qCount, sound: rawChallenge.sound !== false };
+
+  /* ---- challengeState ---- */
+  const raw = s.challengeState && typeof s.challengeState === 'object' ? s.challengeState : {};
+  const levelsSrc = raw.levels && typeof raw.levels === 'object' && !Array.isArray(raw.levels) ? raw.levels : null;
+  const levels = {};
+  if (levelsSrc) {
+    Object.keys(levelsSrc).forEach((key) => {
+      const n = Math.round(Number(key));
+      const rec = levelsSrc[key];
+      if (!Number.isFinite(n) || n < 1 || n > MAX_LEVELS || !rec || typeof rec !== 'object') return;
+      const stars = Math.min(3, Math.max(0, Math.round(Number(rec.stars) || 0)));
+      const acc = Number(rec.bestAccuracy);
+      levels[String(n)] = {
+        stars,
+        bestAccuracy: Number.isFinite(acc) ? Math.min(1, Math.max(0, acc)) : 0,
+        attempts: int0(rec.attempts),
+        lastAt: int0(rec.lastAt)
+      };
+    });
+  } else if (raw.passedLevels != null) {
+    Object.assign(levels, migratePassedLevels(raw.passedLevels));
+  }
+
+  const daily = raw.coinDaily && typeof raw.coinDaily === 'object' ? raw.coinDaily : {};
+  const tree = raw.tree && typeof raw.tree === 'object' ? raw.tree : {};
+  const equipped = raw.equipped && typeof raw.equipped === 'object' ? raw.equipped : {};
+  const spirits = raw.spirits && typeof raw.spirits === 'object' && !Array.isArray(raw.spirits) ? raw.spirits : {};
+  const spiritsClean = {};
+  Object.keys(spirits).forEach((id) => {
+    if (!spiritById(id)) return; // 表里已删除的精灵直接丢弃，避免图鉴出现空条目
+    const rec = spirits[id] || {};
+    spiritsClean[id] = { count: Math.max(1, int0(rec.count)), obtainedAt: int0(rec.obtainedAt) };
+  });
+
+  const owned = Array.isArray(raw.ownedCosmetics)
+    ? raw.ownedCosmetics.filter((id) => typeof id === 'string' && id)
+    : [];
+
+  s.challengeState = {
+    levels,
+    history: Array.isArray(raw.history)
+      ? raw.history.filter((h) => h && typeof h === 'object').slice(0, 20)
+      : [],
+    coins: int0(raw.coins),
+    coinDay: str(raw.coinDay),
+    coinDaily: {
+      review: int0(daily.review),
+      firstClear: int0(daily.firstClear),
+      reviewWords: int0(daily.reviewWords)
+    },
+    coinLog: Array.isArray(raw.coinLog) ? raw.coinLog.slice(-40) : [],
+    spirits: spiritsClean,
+    spiritDust: int0(raw.spiritDust),
+    pity: Math.min(PITY_MAX - 1, int0(raw.pity)),
+    equippedSpirit: spiritsClean[str(raw.equippedSpirit)] ? str(raw.equippedSpirit) : '',
+    tree: {
+      water: int0(tree.water),
+      sun: int0(tree.sun),
+      growth: int0(tree.growth),
+      stage: Math.min(TREE.stages.length - 1, int0(tree.stage)),
+      lastHarvest: str(tree.lastHarvest)
+    },
+    ownedCosmetics: owned,
+    equipped: {
+      vine: pickCosmetic('vine', equipped.vine, owned),
+      sfx: pickCosmetic('sfx', equipped.sfx, owned),
+      fx: pickCosmetic('fx', equipped.fx, owned)
+    },
+    flipDay: str(raw.flipDay),
+    flipFreeUsed: raw.flipFreeUsed === true
+  };
+  return s;
+}
+
+/**
+ * 装扮 id 归一：默认装扮（price 0）始终可用，其余必须在 owned 列表里。
+ * 表里不存在的 id 一律回落到该类型的默认装扮。
+ */
+function pickCosmetic(type, id, owned) {
+  const list = COSMETICS[type] || [];
+  const fallback = (list[0] && list[0].id) || 'default';
+  const item = list.find((x) => x.id === id);
+  if (!item) return fallback;
+  if (Number(item.price) === 0 || owned.includes(item.id)) return item.id;
+  return fallback;
+}
+
 function load() {
   try {
     const raw = localStorage.getItem(KEY);
@@ -70,6 +236,8 @@ function load() {
       favs: Array.isArray(parsed.favs) ? parsed.favs : [],
       days: parsed.days || {}
     };
+    /* 闯关字段补齐必须在 migrateState 之前：老存档没有这些字段 */
+    withChallengeDefaults(next);
     migrateState(next);
     return next;
   } catch {
@@ -340,6 +508,11 @@ export function importData(file) {
         if (state.settings.accent !== 'uk') state.settings.accent = 'us';
         state.favs = data.favs || [];
         state.days = data.days || {};
+        /* 旧备份没有 challengeState：整块补默认；有但不完整的按字段归一 */
+        state.challengeState = data.challengeState && typeof data.challengeState === 'object'
+          ? data.challengeState
+          : structuredClone(DEFAULTS.challengeState);
+        withChallengeDefaults(state);
         migrateState(state);
         emit();
         resolve(true);
@@ -413,4 +586,598 @@ export function seedDemo() {
 
 export function allWords() {
   return ALL_WORDS;
+}
+
+/* ============================================================
+   闯关模式：数据读取
+   ============================================================ */
+
+/** 闯关原始数据（levels / history / 星币 / 精灵 / 树 / 装扮） */
+export function challengeData() {
+  return state.challengeState;
+}
+
+/** 闯关设置（每关题数 / 音效开关） */
+export function challengeSettings() {
+  const c = state.settings.challenge || {};
+  return {
+    qCount: CHALLENGE_QCOUNTS.includes(Number(c.qCount)) ? Number(c.qCount) : 10,
+    sound: c.sound !== false
+  };
+}
+
+/**
+ * 写闯关设置（闯关页与「我的」都走这里，保证两处永远同源）。
+ * @param {'qCount'|'sound'} key
+ * @param {number|boolean} value
+ */
+export function setChallengeSetting(key, value) {
+  if (key === 'qCount') {
+    const n = CHALLENGE_QCOUNTS.includes(Number(value)) ? Number(value) : 10;
+    setSetting('challenge.qCount', n);
+    return n;
+  }
+  if (key === 'sound') {
+    const on = value !== false;
+    setSetting('challenge.sound', on);
+    return on;
+  }
+  return null;
+}
+
+/** 累计关卡星 / 星币 / 碎片 / 称号，供地图头部与「我的」展示 */
+export function challengeSummary() {
+  const cs = state.challengeState;
+  let total = 0;
+  for (let i = 1; i <= MAX_LEVELS; i += 1) total += levelStars(cs.levels, i);
+  return {
+    levels: cs.levels,
+    total,
+    maxStars: MAX_STARS,
+    coins: cs.coins,
+    dust: cs.spiritDust,
+    title: titleOf(total)
+  };
+}
+
+/* ============================================================
+   闯关模式：错题本（= 复习卡片 + challengeWrong 标记的筛选视图）
+   ============================================================ */
+
+/**
+ * 答错一个词：
+ *   1) 走现成的 gradeWord(id, 0, { source: 'challenge' })，由 srs.js 把它置成
+ *      learning / interval 0 / due = now + 10 分钟 / lapses +1；
+ *   2) 在卡片上补 challengeWrong / challengeWrongAt 两个标记字段；
+ *   3) emit() 一次，刷新 tabbar 角标与通知排期。
+ *
+ * 注意：**答对不调用 gradeWord**，避免和复习页重复计分。
+ *
+ * @param {string} wordId
+ * @returns {object|null} 更新后的卡片
+ */
+export function markChallengeWrong(wordId) {
+  if (!WORD_MAP.get(wordId)) return null;
+  const card = gradeWord(wordId, 0, { source: 'challenge' });
+  if (!card) return null;
+  const live = state.cards[wordId];
+  if (!live) return null;
+  live.challengeWrong = int0(live.challengeWrong) + 1;
+  live.challengeWrongAt = Date.now();
+  emit();
+  return live;
+}
+
+/**
+ * 错题本列表：带 challengeWrong 标记的卡片，按最近答错时间降序。
+ * 不另存数据 —— 和复习队列天然一致。
+ * @returns {{word: object, card: object}[]}
+ */
+export function wrongWords() {
+  return Object.entries(state.cards)
+    .filter(([, c]) => c && Number(c.challengeWrong) > 0)
+    .map(([id, c]) => ({ word: WORD_MAP.get(id), card: c }))
+    .filter((x) => x.word)
+    .sort((a, b) => (Number(b.card.challengeWrongAt) || 0) - (Number(a.card.challengeWrongAt) || 0));
+}
+
+/** 错题数量（tabbar / 关卡地图入口用，不构造整个列表） */
+export function wrongCount() {
+  return Object.values(state.cards).filter((c) => c && Number(c.challengeWrong) > 0).length;
+}
+
+/**
+ * 清除单个词的错题标记：只 delete 标记字段，绝不动 due / s / d / l / reps / lapses。
+ * @param {string} wordId
+ */
+export function clearWrongMark(wordId) {
+  const card = state.cards[wordId];
+  if (!card || !card.challengeWrong) return false;
+  delete card.challengeWrong;
+  delete card.challengeWrongAt;
+  emit();
+  return true;
+}
+
+/** 清除全部错题标记（不动任何 FSRS 字段） */
+export function clearAllWrongMarks() {
+  let n = 0;
+  Object.values(state.cards).forEach((card) => {
+    if (!card || !Number(card.challengeWrong)) return;
+    delete card.challengeWrong;
+    delete card.challengeWrongAt;
+    n += 1;
+  });
+  if (n) emit();
+  return n;
+}
+
+/* ============================================================
+   闯关模式：结算与星币
+   ============================================================ */
+
+/** 各来源的每日星币上限（coins） */
+const COIN_CAPS = { firstClear: 2, review: 3 };
+
+/** 跨日重置星币每日计数 */
+function rollCoinDay(now = Date.now()) {
+  const cs = state.challengeState;
+  const key = dateKey(now);
+  if (cs.coinDay === key) return false;
+  cs.coinDay = key;
+  cs.coinDaily = { review: 0, firstClear: 0, reviewWords: 0 };
+  return true;
+}
+
+/**
+ * 内部加币（不 emit，按来源上限裁剪）。调用方负责 emit。
+ * @param {number} n
+ * @param {string} reason firstClear / review / stars / spirit / harvest / flip / misc
+ * @returns {number} 实际入账数量
+ */
+function addCoins(n, reason = 'misc') {
+  const amount = Math.round(Number(n) || 0);
+  if (amount <= 0) return 0;
+  rollCoinDay();
+  const cs = state.challengeState;
+  let granted = amount;
+  const cap = COIN_CAPS[reason];
+  if (cap != null) {
+    const used = reason === 'review' ? int0(cs.coinDaily.review) : int0(cs.coinDaily.firstClear);
+    granted = Math.max(0, Math.min(amount, cap - used));
+    if (!granted) return 0;
+    if (reason === 'review') cs.coinDaily.review = used + granted;
+    else cs.coinDaily.firstClear = used + granted;
+  }
+  cs.coins += granted;
+  cs.coinLog.push({ at: Date.now(), n: granted, reason });
+  if (cs.coinLog.length > 40) cs.coinLog = cs.coinLog.slice(-40);
+  return granted;
+}
+
+/**
+ * 赚星币（按来源每日上限裁剪，跨日自动重置）。
+ * @param {number} amount
+ * @param {string} [reason]
+ * @returns {number} 实际入账数量
+ */
+export function earnCoins(amount, reason = 'misc') {
+  const granted = addCoins(amount, reason);
+  if (granted) emit();
+  return granted;
+}
+
+/**
+ * 花星币。
+ * @param {number} amount
+ * @returns {boolean} 余额不足返回 false
+ */
+export function spendCoins(amount) {
+  const n = Math.max(0, Math.round(Number(amount) || 0));
+  const cs = state.challengeState;
+  if (!n) return false;
+  if (cs.coins < n) return false;
+  cs.coins -= n;
+  emit();
+  return true;
+}
+
+/**
+ * 复习得星币：每清 20 个到期复习词 +1 ✦，每日最多 3 次。
+ * 复习页在一组复习结束后把「清掉的词数」传进来即可（可累积）。
+ * @param {number} cleared 本次清掉的到期词数
+ * @returns {number} 本次发出的星币数
+ */
+export function creditReviewCoins(cleared = 1) {
+  const n = Math.max(0, Math.round(Number(cleared) || 0));
+  if (!n) return 0;
+  rollCoinDay();
+  const cs = state.challengeState;
+  cs.coinDaily.reviewWords = int0(cs.coinDaily.reviewWords) + n;
+  let granted = 0;
+  let guard = 0;
+  while (cs.coinDaily.reviewWords >= 20 && int0(cs.coinDaily.review) < COIN_CAPS.review && guard < 10) {
+    guard += 1;
+    cs.coinDaily.reviewWords -= 20;
+    const got = addCoins(1, 'review');
+    granted += got;
+    if (!got) break;
+  }
+  if (int0(cs.coinDaily.review) >= COIN_CAPS.review) cs.coinDaily.reviewWords = 0;
+  if (granted) emit();
+  return granted;
+}
+
+/**
+ * 结算一关。
+ *
+ * 星级：accuracy = correct / qCount（不四舍五入）→ starsOf。
+ * 记录只升不降：levels[level].stars = max(旧, 新)，attempts +1。
+ * 1 星 / 0 星也会写入 levels（保留尝试次数），只是不解锁下一关。
+ *
+ * @param {{level:number, bookId?:string, qCount:number, correct:number}} cfg
+ * @returns {{stars:number, passed:boolean, isNewRecord:boolean, accuracy:number, coinsEarned:number, bestStars:number}}
+ */
+export function finishLevel({ level, bookId, qCount, correct } = {}) {
+  const lv = Math.min(MAX_LEVELS, Math.max(1, Math.round(Number(level) || 1)));
+  const q = Math.max(1, Math.round(Number(qCount) || 1));
+  const c = Math.min(q, Math.max(0, Math.round(Number(correct) || 0)));
+  const accuracy = c / q;
+  const stars = starsOf(accuracy);
+  const passed = isPassed(stars);
+
+  const cs = state.challengeState;
+  const prev = cs.levels[String(lv)] || { stars: 0, bestAccuracy: 0, attempts: 0, lastAt: 0 };
+  const prevStars = int0(prev.stars);
+  const bestStars = Math.max(prevStars, stars);
+  const isNewRecord = stars > prevStars;
+
+  cs.levels[String(lv)] = {
+    stars: bestStars,
+    bestAccuracy: Math.max(Number(prev.bestAccuracy) || 0, accuracy),
+    attempts: int0(prev.attempts) + 1,
+    lastAt: Date.now()
+  };
+
+  cs.history.unshift({
+    at: Date.now(),
+    level: lv,
+    bookId: bookId || state.settings.bookId,
+    qCount: q,
+    correct: c,
+    accuracy: Math.round(accuracy * 1000) / 1000,
+    stars,
+    passed
+  });
+  if (cs.history.length > 20) cs.history = cs.history.slice(0, 20);
+
+  /* ---- 星币：每日首通 +2 ✦、3 星 +1 ✦，出战精灵被动额外加成 ---- */
+  rollCoinDay();
+  const perk = equippedPerk();
+  let coinsEarned = 0;
+  if (passed) {
+    const first = addCoins(2, 'firstClear');
+    coinsEarned += first;
+    if (first && perk.type === 'firstClearBonus') coinsEarned += addCoins(perk.value, 'spirit');
+  }
+  if (stars === 3) {
+    coinsEarned += addCoins(1, 'stars');
+    if (perk.type === 'starBonus') coinsEarned += addCoins(perk.value, 'spirit');
+  }
+
+  emit();
+  return { stars, passed, isNewRecord, accuracy, coinsEarned, bestStars };
+}
+
+/* ============================================================
+   闯关模式：精灵扭蛋
+   ============================================================ */
+
+/** 当前出战精灵的被动（没有或数据表里查不到时返回 none） */
+export function equippedPerk() {
+  const spirit = spiritById(state.challengeState.equippedSpirit);
+  return (spirit && spirit.perk) || { type: 'none', value: 0 };
+}
+
+/**
+ * 一个道具在当前出战精灵下的实际价格（猫头鹰类被动会打折，最低 1 ✦）。
+ * @param {string} id 道具 id（见 rewards.TOOLS）
+ * @returns {number}
+ */
+export function toolPrice(id) {
+  const tool = TOOLS.find((t) => t.id === id);
+  if (!tool) return 0;
+  const perk = equippedPerk();
+  const discount = perk.type === 'toolDiscount' ? Math.max(0, Number(perk.value) || 0) : 0;
+  return Math.max(1, Math.round(Number(tool.price) - discount));
+}
+
+/** 按权重抽一个元素（rng 可注入） */
+function pickByWeight(list, rng) {
+  const items = Array.isArray(list) ? list.filter(Boolean) : [];
+  if (!items.length) return null;
+  const total = items.reduce((sum, x) => sum + Math.max(1, Number(x.weight) || 1), 0);
+  let r = rng() * total;
+  for (const item of items) {
+    r -= Math.max(1, Number(item.weight) || 1);
+    if (r <= 0) return item;
+  }
+  return items[items.length - 1];
+}
+
+/** 抽稀有度：保底时只在 rare / epic 之间按原始概率比例选择 */
+function rollRarity(rng, forceRare) {
+  const rare = RARITY.rare.rate;
+  const epic = RARITY.epic.rate;
+  const r = rng();
+  if (forceRare) return r < epic / (epic + rare) ? 'epic' : 'rare';
+  if (r < epic) return 'epic';
+  if (r < epic + rare) return 'rare';
+  return 'common';
+}
+
+/**
+ * 精灵扭蛋（一次抽）。
+ * 重复精灵自动转碎片（普通 3 / 稀有 8 / 史诗 20）。
+ * pity 每抽 +1，到 PITY_MAX 必出稀有及以上并归零。
+ *
+ * @param {() => number} [rng]
+ * @returns {{ok:boolean, reason?:string, spirit?:object, isNew?:boolean, dust?:number, rarity?:string, pity?:number}}
+ */
+export function drawSpirit(rng = Math.random) {
+  const cs = state.challengeState;
+  if (cs.coins < DRAW_COST) return { ok: false, reason: 'no_coins' };
+  cs.coins -= DRAW_COST;
+  cs.pity = Math.min(PITY_MAX - 1, int0(cs.pity)) + 1;
+  const forceRare = cs.pity >= PITY_MAX;
+  const rarity = rollRarity(rng, forceRare);
+  const pool = SPIRITS.filter((s) => s.rarity === rarity);
+  const spirit = pickByWeight(pool.length ? pool : SPIRITS, rng);
+  if (!spirit) return { ok: false, reason: 'empty_pool' };
+
+  let dust = 0;
+  let isNew = false;
+  const owned = cs.spirits[spirit.id];
+  if (owned) {
+    dust = (RARITY[spirit.rarity] || RARITY.common).dust;
+    owned.count = int0(owned.count) + 1;
+    owned.obtainedAt = owned.obtainedAt || Date.now();
+    cs.spiritDust += dust;
+  } else {
+    cs.spirits[spirit.id] = { count: 1, obtainedAt: Date.now() };
+    isNew = true;
+  }
+  if (rarity !== 'common') cs.pity = 0;
+  emit();
+  return { ok: true, spirit, isNew, dust, rarity, pity: cs.pity };
+}
+
+/**
+ * 碎片兑换指定精灵。
+ * @param {string} id
+ * @returns {{ok:boolean, reason?:string, spirit?:object, cost?:number}}
+ */
+export function exchangeSpirit(id) {
+  const spirit = spiritById(id);
+  if (!spirit) return { ok: false, reason: 'unknown' };
+  const cs = state.challengeState;
+  if (cs.spirits[id]) return { ok: false, reason: 'owned' };
+  const cost = DUST_COST[spirit.rarity] || DUST_COST.common;
+  if (cs.spiritDust < cost) return { ok: false, reason: 'no_dust' };
+  cs.spiritDust -= cost;
+  cs.spirits[id] = { count: 1, obtainedAt: Date.now() };
+  emit();
+  return { ok: true, spirit, cost };
+}
+
+/**
+ * 设置出战精灵（同时只生效一只）。传空串 = 取消出战。
+ * @param {string} id
+ */
+export function equipSpirit(id) {
+  const cs = state.challengeState;
+  if (!id) {
+    cs.equippedSpirit = '';
+    emit();
+    return true;
+  }
+  if (!cs.spirits[id]) return false;
+  cs.equippedSpirit = id;
+  emit();
+  return true;
+}
+
+/* ============================================================
+   闯关模式：记忆树
+   ============================================================ */
+
+/** 成长值 → 阶段下标 */
+function stageOf(growth) {
+  const g = int0(growth);
+  let stage = 0;
+  TREE.stages.forEach((s, i) => {
+    if (g >= s.need) stage = i;
+  });
+  return stage;
+}
+
+/** 记忆树状态（阶段 / 下一阶段需求 / 今日能否摘果） */
+export function treeStatus() {
+  const t = state.challengeState.tree;
+  const growth = int0(t.growth);
+  const stage = stageOf(growth);
+  const next = TREE.stages[stage + 1] || null;
+  const ripe = stage >= TREE.stages.length - 1;
+  return {
+    water: int0(t.water),
+    sun: int0(t.sun),
+    growth,
+    stage,
+    name: TREE.stages[stage].name,
+    ripe,
+    nextNeed: next ? next.need : null,
+    nextName: next ? next.name : null,
+    canHarvest: ripe && t.lastHarvest !== dateKey(),
+    lastHarvest: t.lastHarvest,
+    harvestCoins: TREE.harvestCoins
+  };
+}
+
+/**
+ * 浇水 / 施肥（花星币换成长值）。
+ * @param {'water'|'sun'} kind
+ * @returns {{ok:boolean, reason?:string, growth?:number, stage?:number}}
+ */
+export function waterTree(kind = 'water') {
+  const cs = state.challengeState;
+  const isSun = kind === 'sun';
+  const cost = isSun ? TREE.costSun : TREE.costDrop;
+  if (cs.coins < cost) return { ok: false, reason: 'no_coins' };
+  cs.coins -= cost;
+  const t = cs.tree;
+  if (isSun) {
+    t.sun = int0(t.sun) + 1;
+    t.growth = int0(t.growth) + TREE.growthSun;
+  } else {
+    t.water = int0(t.water) + 1;
+    t.growth = int0(t.growth) + TREE.growthWater;
+  }
+  t.stage = stageOf(t.growth);
+  emit();
+  return { ok: true, growth: t.growth, stage: t.stage };
+}
+
+/**
+ * 摘果：树到「结果」阶段后每天一次，换 5 ✦。
+ * @returns {{ok:boolean, reason?:string, coins?:number}}
+ */
+export function harvestTree() {
+  const t = state.challengeState.tree;
+  const stage = stageOf(t.growth);
+  if (stage < TREE.stages.length - 1) return { ok: false, reason: 'not_ripe' };
+  if (t.lastHarvest === dateKey()) return { ok: false, reason: 'too_soon' };
+  t.lastHarvest = dateKey();
+  const gained = addCoins(TREE.harvestCoins, 'harvest');
+  emit();
+  return { ok: true, coins: gained };
+}
+
+/* ============================================================
+   闯关模式：装扮 / 商店
+   ============================================================ */
+
+/**
+ * 购买装扮（一次购买永久拥有），买完自动装备。
+ * @param {string} id
+ * @returns {{ok:boolean, reason?:string, item?:object, type?:string}}
+ */
+export function buyCosmetic(id) {
+  const cs = state.challengeState;
+  let item = null;
+  let type = '';
+  for (const key of Object.keys(COSMETICS)) {
+    const found = COSMETICS[key].find((x) => x.id === id);
+    if (found) {
+      item = found;
+      type = key;
+      break;
+    }
+  }
+  if (!item) return { ok: false, reason: 'unknown' };
+  if (Number(item.price) === 0 || cs.ownedCosmetics.includes(id)) return { ok: false, reason: 'owned' };
+  if (cs.coins < Number(item.price)) return { ok: false, reason: 'no_coins' };
+  cs.coins -= Number(item.price);
+  cs.ownedCosmetics.push(id);
+  cs.equipped[type] = id;
+  emit();
+  return { ok: true, item, type };
+}
+
+/**
+ * 装备已拥有的装扮（默认装扮始终可用）。
+ * @param {'vine'|'sfx'|'fx'} type
+ * @param {string} id
+ */
+export function equipCosmetic(type, id) {
+  const list = COSMETICS[type];
+  const cs = state.challengeState;
+  if (!list) return false;
+  const item = list.find((x) => x.id === id);
+  if (!item) return false;
+  if (Number(item.price) > 0 && !cs.ownedCosmetics.includes(id)) return false;
+  cs.equipped[type] = id;
+  emit();
+  return true;
+}
+
+/* ============================================================
+   闯关模式：幸运翻牌
+   ============================================================ */
+
+/** 跨日重置翻牌 */
+function rollFlipDay() {
+  const cs = state.challengeState;
+  const key = dateKey();
+  if (cs.flipDay !== key) {
+    cs.flipDay = key;
+    cs.flipFreeUsed = false;
+  }
+}
+
+/** 今日翻牌状态：免费次数 / 加翻价格 */
+export function flipStatus() {
+  rollFlipDay();
+  const cs = state.challengeState;
+  return {
+    freeLeft: cs.flipFreeUsed ? 0 : FLIP.freePerDay,
+    cost: FLIP.paidCost,
+    coins: cs.coins,
+    pool: FLIP.pool
+  };
+}
+
+/**
+ * 翻一次牌。免费次数用完后花 FLIP.paidCost ✦ 加翻。
+ * @param {() => number} [rng]
+ * @returns {{ok:boolean, reason?:string, prize?:object, text?:string}}
+ */
+export function doFlip(rng = Math.random) {
+  rollFlipDay();
+  const cs = state.challengeState;
+  if (cs.flipFreeUsed) {
+    if (cs.coins < FLIP.paidCost) return { ok: false, reason: 'no_coins' };
+    cs.coins -= FLIP.paidCost;
+  } else {
+    cs.flipFreeUsed = true;
+  }
+
+  const prize = pickByWeight(FLIP.pool, rng);
+  if (!prize) return { ok: false, reason: 'empty_pool' };
+
+  let text = prize.name;
+  if (prize.kind === 'coins') {
+    const min = Math.max(1, int0(prize.min) || 1);
+    const max = Math.max(min, int0(prize.max) || min);
+    const bonus = (() => {
+      const perk = equippedPerk();
+      return perk.type === 'flipBonus' ? Math.max(0, Number(perk.value) || 0) : 0;
+    })();
+    const n = min + Math.floor(rng() * (max - min + 1)) + bonus;
+    cs.coins += n;
+    text = `星币 +${n}`;
+  } else if (prize.kind === 'dust') {
+    const min = Math.max(1, int0(prize.min) || 1);
+    const max = Math.max(min, int0(prize.max) || min);
+    const n = min + Math.floor(rng() * (max - min + 1));
+    cs.spiritDust += n;
+    text = `精灵碎片 +${n}`;
+  } else if (prize.kind === 'tool') {
+    /* 道具按关内购买、不囤积：翻到道具直接折成等值星币 */
+    const tool = TOOLS[Math.floor(rng() * TOOLS.length) % TOOLS.length] || TOOLS[0];
+    const worth = Math.round(Number(tool.price) || 0);
+    cs.coins += worth;
+    text = `${tool.name} → 星币 +${worth}`;
+  }
+  emit();
+  return { ok: true, prize, text };
 }
