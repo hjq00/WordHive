@@ -53,6 +53,15 @@ import {
 /** 反馈停留时长：900ms 后自动下一题 */
 const FEEDBACK_MS = 900;
 
+/** 答错后的「先红后绿」间隔：先只把所选项标红，稍后再揭示正确答案 */
+const REVEAL_MS = 160;
+
+/** 连击徽章出现的最低连击数（低于它不打扰用户） */
+const COMBO_MIN = 3;
+
+/** 里程碑关卡：只有这些关卡的「首次通关」值得庆祝一次 */
+const MILESTONE_LEVELS = [1, 5, 10, 20, 30];
+
 /** 关卡地图行高（px）：节点纵向间距 */
 const ROW_H = 96;
 
@@ -66,6 +75,29 @@ const RIGHT_X = 74;
 /** 选项字母 */
 const KEYS = ['A', 'B', 'C', 'D', 'E', 'F'];
 
+/** 题型文案（audio / zh2en 是新题型，用一行小字告诉用户现在在练什么） */
+const TYPE_META = {
+  en2zh: { label: '看词选义' },
+  zh2en: { label: '看义选词' },
+  audio: { label: '听音辨义' }
+};
+
+/** 里程碑的专属文案：只在 MILESTONE_LEVELS / 首次三星时各说一次 */
+const MILESTONE_COPY = {
+  1: { title: '开局大吉', sub: '第 1 关拿下，节奏已经起来了' },
+  5: { title: '前五关到手', sub: '继续保持，这条藤蔓还长' },
+  10: { title: '走出词汇森林', sub: '第一区清空，短语山谷在等你' },
+  20: { title: '翻过短语山谷', sub: '只剩最后一段长句高峰' },
+  30: { title: '登顶长句高峰', sub: '三十关全部走完，了不起' },
+  firstPerfect: { title: '满星初体验', sub: '第一次拿到三颗星，这一关真的记住了' }
+};
+
+/** 粒子颜色：全部走既有主题变量，不硬编码色值 */
+const CONFETTI_COLORS = ['var(--accent)', 'var(--amber)', 'var(--success)', 'var(--sky)', 'var(--rose)'];
+
+/** 庆祝粒子数量上限（克制：再多就变成壁纸了） */
+const CONFETTI_COUNT = 20;
+
 const reduceMotion = () => {
   try {
     return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -73,6 +105,79 @@ const reduceMotion = () => {
     return false;
   }
 };
+
+/**
+ * 触感反馈：不支持 / 被拒绝时静默（iOS Safari 没有 vibrate）。
+ * @param {number|number[]} pattern
+ */
+function haptic(pattern) {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(pattern);
+    }
+  } catch (_) {
+    /* 静默降级 */
+  }
+}
+
+/**
+ * 连击数 → 音效档位（0–4）：3 连击起升调，10 连击封顶。
+ * @param {number} combo
+ * @returns {number}
+ */
+function comboTier(combo) {
+  const n = Math.max(0, Math.round(Number(combo) || 0));
+  if (n >= 10) return 4;
+  if (n >= 7) return 3;
+  if (n >= 5) return 2;
+  if (n >= 3) return 1;
+  return 0;
+}
+
+/**
+ * 算出本局该不该庆祝（0–2 条）。
+ *   - 只认「首次通关」：`prevStars < 2` 才算首通，重刷不加庆祝；
+ *   - 只看 MILESTONE_LEVELS 与「第一次拿到 3 星」；
+ *   - 两条同时命中（如第 30 关首通即满星）时一起返回，不重复撒粒子。
+ *
+ * @param {{level:number, passed:boolean, stars:number, prevStars:number, hadThree:boolean}} cfg
+ * @returns {{id:string, title:string, sub:string}[]}
+ */
+function milestonesOf({ level, passed, stars, prevStars, hadThree }) {
+  const out = [];
+  const firstClear = passed && !(Number(prevStars) >= 2);
+  if (firstClear && MILESTONE_LEVELS.includes(Number(level))) {
+    const copy = MILESTONE_COPY[Number(level)];
+    if (copy) out.push({ id: `level-${level}`, title: copy.title, sub: copy.sub });
+  }
+  if (Number(stars) === 3 && !hadThree) {
+    const copy = MILESTONE_COPY.firstPerfect;
+    out.push({ id: 'first-perfect', title: copy.title, sub: copy.sub });
+  }
+  return out;
+}
+
+/**
+ * 庆祝粒子（纯 CSS 动画，≤900ms）。尊重 prefers-reduced-motion：
+ * 需要减动效时直接返回空串，结算页只留文案。
+ *
+ * @returns {string}
+ */
+function confettiHTML() {
+  if (reduceMotion()) return '';
+  let out = '';
+  for (let i = 0; i < CONFETTI_COUNT; i += 1) {
+    const dx = Math.round((Math.random() - 0.5) * 190);
+    const dy = Math.round(64 + Math.random() * 58);
+    const rot = Math.round((Math.random() - 0.5) * 540);
+    const delay = Math.round(Math.random() * 90);
+    const left = Math.round(30 + Math.random() * 40);
+    const color = CONFETTI_COLORS[i % CONFETTI_COLORS.length];
+    const tall = i % 3 === 0;
+    out += `<i class="cmile-p" style="left:${left}%;width:${tall ? 5 : 7}px;height:${tall ? 11 : 7}px;background:${color};animation-delay:${delay}ms;--dx:${dx}px;--dy:${dy}px;--rot:${rot}deg"></i>`;
+  }
+  return out;
+}
 
 /** 手绘挂锁（icons.js 没有锁形图标，又不能引资源） */
 function lockIcon(size = 13) {
@@ -129,14 +234,19 @@ export function createChallengeView(opts = {}) {
 
   /** 当前状态：levelmap / playing / answered / result / wrongbook */
   let mode = 'levelmap';
-  /** 当前关卡数据：{ level, bookId, qCount, questions, index, correct, wrongIds, toolUses, hintCount, toolsEnabled, wrongOnly } */
+  /** 当前关卡数据：{ level, bookId, qCount, questions, index, correct, wrongIds, combo, maxCombo, ... } */
   let round = null;
   /** 选项锁：防止快速连点记两次答案 */
   let locked = false;
-  /** 反馈计时器 / 自动发音计时器 / 星级点亮计时器集合 */
+  /** 反馈计时器 / 自动发音计时器 / 答错揭示计时器 / 星级点亮计时器集合 */
   let feedbackTimer = null;
   let speakTimer = null;
+  let revealTimer = null;
+  /** 待兑现的「揭示正确答案」动作：pause 时先兑现再清计时器，避免停在半揭示状态 */
+  let pendingReveal = null;
   let starTimers = [];
+  /** 进度条上一次绘制的百分比：用于「从上一格滑到本格」而不是瞬间跳 */
+  let shownPct = 0;
   /** 地图进入时是否要把当前关滚到视野中间 */
   let scrollToCurrent = true;
   /** 结算数据快照（用于 result 态渲染） */
@@ -149,10 +259,27 @@ export function createChallengeView(opts = {}) {
   function clearTimers() {
     clearTimeout(feedbackTimer);
     clearTimeout(speakTimer);
+    clearTimeout(revealTimer);
     feedbackTimer = null;
     speakTimer = null;
+    revealTimer = null;
+    pendingReveal = null;
     starTimers.forEach((t) => clearTimeout(t));
     starTimers = [];
+  }
+
+  /** 答错的「先红后绿」还挂着时被暂停 / 结算：立刻把正确答案揭示出来 */
+  function flushPendingReveal() {
+    if (typeof pendingReveal !== 'function') return;
+    const run = pendingReveal;
+    pendingReveal = null;
+    clearTimeout(revealTimer);
+    revealTimer = null;
+    try {
+      run();
+    } catch (_) {
+      /* 视图已销毁时静默 */
+    }
   }
 
   function syncSfx() {
@@ -350,6 +477,9 @@ export function createChallengeView(opts = {}) {
       index: 0,
       correct: 0,
       wrongIds: [],
+      /* 连击：一轮内连续答对计数，答错清零；maxCombo 用于结算页指标 */
+      combo: 0,
+      maxCombo: 0,
       toolUses: { fifty: 0, initial: 0, reroll: 0 },
       hintCount: 0,
       toolsEnabled: isPassed(levelStars(levels, level)),
@@ -358,6 +488,7 @@ export function createChallengeView(opts = {}) {
     };
     mode = 'playing';
     locked = false;
+    shownPct = 0;
     clearTimers();
     sfx.unlock();
     syncSfx();
@@ -387,6 +518,68 @@ export function createChallengeView(opts = {}) {
     </div>`;
   }
 
+  /**
+   * 连击徽章：只在 ≥COMBO_MIN 连击时出现，文案克制（「连击 ×5」）。
+   * @param {number} [combo]
+   * @returns {string}
+   */
+  function comboBadgeHTML(combo = round ? round.combo : 0) {
+    const n = Math.max(0, Math.round(Number(combo) || 0));
+    if (n < COMBO_MIN) return '';
+    return `<span class="ccombo">${icon('flame', 13)}连击 ×${n}</span>`;
+  }
+
+  /** 只重绘连击徽章这一行：答题后立刻反馈，不整页重渲染（否则会闪） */
+  function renderCombo() {
+    const host = root.querySelector('[data-combo]');
+    if (!host) return;
+    host.innerHTML = comboBadgeHTML();
+  }
+
+  /**
+   * 题干区 HTML：三种题型共用同一块固定高度容器，切换题型不跳动。
+   * @param {object} q
+   * @returns {string}
+   */
+  function stemHTML(q) {
+    const dir = q.direction || 'en2zh';
+    const label = (TYPE_META[dir] || TYPE_META.en2zh).label;
+    const ph = q.prompt && q.prompt.ph ? `<span class="cplay-ph">${esc(q.prompt.ph)}</span>` : '';
+
+    /* audio：隐藏拼写，只给一个大喇叭 + 音标 */
+    if (dir === 'audio') {
+      return `<div class="cplay-stem">
+        <span class="cplay-type">${esc(label)}</span>
+        <div class="cplay-word">
+          <button class="cplay-audio" data-speak aria-label="再听一次">${icon('volume', 34)}</button>
+          ${ph ? `<div class="cplay-word-meta">${ph}</div>` : ''}
+        </div>
+      </div>`;
+    }
+
+    /* zh2en：中文释义当题干，长释义允许任意断行 */
+    if (dir === 'zh2en') {
+      return `<div class="cplay-stem">
+        <span class="cplay-type">${esc(label)}</span>
+        <div class="cplay-word">
+          <b class="cplay-zh">${esc(q.prompt ? q.prompt.text : q.answer)}</b>
+        </div>
+      </div>`;
+    }
+
+    /* en2zh：原有形态（英文单词 + 音标 + 小喇叭） */
+    return `<div class="cplay-stem">
+      <span class="cplay-type">${esc(label)}</span>
+      <div class="cplay-word">
+        <b class="cplay-word-text">${esc(q.prompt ? q.prompt.text : (q.word && q.word.w) || '')}</b>
+        <div class="cplay-word-meta">
+          ${ph}
+          <button class="icon-btn plain cplay-speak" data-speak aria-label="朗读单词">${icon('volume', 16)}</button>
+        </div>
+      </div>
+    </div>`;
+  }
+
   function renderPlaying() {
     const q = currentQuestion();
     if (!q) {
@@ -395,29 +588,28 @@ export function createChallengeView(opts = {}) {
     }
     mode = 'playing';
     locked = false;
+    pendingReveal = null;
     root.dataset.mode = 'playing';
     const total = round.qCount;
     const pct = Math.round((round.index / total) * 100);
+    /* 从上一题的位置滑过去：新 DOM 先落在旧百分比，下一帧再改到新值，transition 才会生效 */
+    const fromPct = Math.max(0, Math.min(100, Math.round(shownPct)));
+    shownPct = pct;
 
     root.innerHTML = `
       <div class="cplay">
         <header class="cplay-head">
           <button class="icon-btn plain" data-exit aria-label="退出本关">${icon('close', 18)}</button>
           <div class="cplay-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}">
-            <i style="width:${pct}%"></i>
+            <i style="width:${fromPct}%"></i>
           </div>
           <span class="cplay-count">${esc(progressText(round.index, total))}</span>
         </header>
         <div class="cplay-body">
-          <div class="cplay-word">
-            <b class="cplay-word-text">${esc(q.word.w)}</b>
-            <div class="cplay-word-meta">
-              ${q.word.ph ? `<span class="cplay-ph">${esc(q.word.ph)}</span>` : ''}
-              <button class="icon-btn plain cplay-speak" data-speak aria-label="朗读单词">${icon('volume', 16)}</button>
-            </div>
-          </div>
+          ${stemHTML(q)}
+          <div class="cplay-combo" data-combo>${comboBadgeHTML()}</div>
           <div class="cplay-hint" data-hint hidden></div>
-          <div class="cplay-options" data-options>
+          <div class="cplay-options${q.direction === 'zh2en' ? ' is-en' : ''}" data-options>
             ${q.options.map((opt, i) => `<button class="cq-opt" data-opt="${i}">
               <span class="cq-key">${KEYS[i] || i + 1}</span>
               <span class="cq-txt">${esc(opt.text)}</span>
@@ -431,6 +623,19 @@ export function createChallengeView(opts = {}) {
           <button class="btn primary block" data-next hidden>下一题</button>
         </footer>
       </div>`;
+
+    /* 进度条：~220ms ease-out 滑到新位置（reduced-motion 下直接到位） */
+    if (fromPct !== pct) {
+      if (reduceMotion()) {
+        const bar = root.querySelector('.cplay-progress i');
+        if (bar) bar.style.width = `${pct}%`;
+      } else {
+        requestAnimationFrame(() => {
+          const bar = root.querySelector('.cplay-progress i');
+          if (bar) bar.style.width = `${pct}%`;
+        });
+      }
+    }
 
     root.querySelector('[data-exit]')?.addEventListener('click', () => {
       confirmSheet({
@@ -481,6 +686,36 @@ export function createChallengeView(opts = {}) {
     }, 120);
   }
 
+  /**
+   * 答错时的「先红后绿」：
+   *   点错后**只**把所选项标红 + 叉，`REVEAL_MS` 之后再标绿正确项、给出正确答案文案。
+   *   让用户先意识到「我错了」，再看答案，比同时亮绿更难糊弄过去。
+   *
+   * @param {object} q
+   */
+  function scheduleReveal(q) {
+    clearTimeout(revealTimer);
+    const at = round ? round.index : -1;
+    const run = () => {
+      pendingReveal = null;
+      revealTimer = null;
+      /* 已经推进到别的题 / 视图切走了：不能再往新题的选项上盖绿 */
+      if (!round || round.index !== at || currentQuestion() !== q) return;
+      const node = root.querySelector(`[data-opt="${q.answerIndex}"]`);
+      if (node) {
+        node.classList.remove('is-faded');
+        node.classList.add('is-correct');
+        node.querySelector('.cq-mark')?.insertAdjacentHTML('beforeend', icon('check', 16));
+      }
+      const fb = root.querySelector('[data-feedback]');
+      if (fb && mode === 'answered') {
+        fb.innerHTML = `<span class="is-bad">${icon('close', 14)} 正确答案：${esc(q.options[q.answerIndex].text)}</span>`;
+      }
+    };
+    pendingReveal = run;
+    revealTimer = setTimeout(run, REVEAL_MS);
+  }
+
   /** 答题：立即锁定，禁止二次点击 */
   function choose(index) {
     if (locked || mode !== 'playing' || !round) return;
@@ -494,31 +729,39 @@ export function createChallengeView(opts = {}) {
     optionNodes.forEach((node, i) => {
       node.disabled = true;
       node.classList.add('is-locked');
-      if (i === q.answerIndex) {
-        node.classList.add('is-correct');
-        node.querySelector('.cq-mark')?.insertAdjacentHTML('beforeend', icon('check', 16));
-      } else if (i === index) {
-        node.classList.add('is-wrong');
-        node.querySelector('.cq-mark')?.insertAdjacentHTML('beforeend', icon('close', 16));
+      if (i === index) {
+        /* 答对直接标绿；答错只标红，正确项留到 scheduleReveal 再亮 */
+        node.classList.add(correct ? 'is-correct' : 'is-wrong');
+        node.querySelector('.cq-mark')?.insertAdjacentHTML('beforeend', icon(correct ? 'check' : 'close', 16));
+        if (correct && !reduceMotion()) node.classList.add('is-pop');
       } else {
         node.classList.add('is-faded');
       }
     });
 
     const feedback = root.querySelector('[data-feedback]');
-    if (feedback) {
-      feedback.innerHTML = correct
-        ? `<span class="is-good">${icon('check', 14)} 正确</span>`
-        : `<span class="is-bad">${icon('close', 14)} 错误 · 正确答案：${esc(q.options[q.answerIndex].text)}</span>`;
-    }
 
     if (correct) {
       round.correct += 1;
-      sfx.playCorrect();
+      round.combo += 1;
+      round.maxCombo = Math.max(round.maxCombo, round.combo);
+      sfx.playCorrect(comboTier(round.combo));
+      haptic(10);
+      renderCombo();
+      if (feedback) {
+        feedback.innerHTML = round.combo >= COMBO_MIN
+          ? `<span class="is-good">${icon('check', 14)} 正确 · 连击 ×${round.combo}</span>`
+          : `<span class="is-good">${icon('check', 14)} 正确</span>`;
+      }
     } else {
+      round.combo = 0;
       round.wrongIds.push(q.wordId);
       store.markChallengeWrong(q.wordId); // → FSRS 10 分钟后到期 + 错题标记
       sfx.playWrong();
+      haptic([12, 40, 12]);
+      renderCombo();
+      if (feedback) feedback.innerHTML = `<span class="is-bad">${icon('close', 14)} 答错了</span>`;
+      scheduleReveal(q);
     }
 
     const nextBtn = root.querySelector('[data-next]');
@@ -537,6 +780,7 @@ export function createChallengeView(opts = {}) {
   /** 推进到下一题 / 结算 */
   function advance() {
     if (!round) return;
+    flushPendingReveal();
     clearTimeout(feedbackTimer);
     feedbackTimer = null;
     if (round.index + 1 >= round.qCount) {
@@ -614,7 +858,7 @@ export function createChallengeView(opts = {}) {
     hint.innerHTML = `${icon('bulb', 14)} 首字母：<b>${esc(first)}</b> · 共 ${esc(String(q.word.w.length))} 个字母`;
   }
 
-  /** 重掷：换一道同难度的题（不重复本关已出现的词） */
+  /** 重掷：换一道同难度的题（不重复本关已出现的词，题型保持不变） */
   function applyReroll() {
     const q = currentQuestion();
     if (!q) return;
@@ -625,7 +869,11 @@ export function createChallengeView(opts = {}) {
       toast('没有可换的题目了');
       return;
     }
-    const next = buildQuestion(candidate, bookWords, { extraPool: bookWords });
+    /* 沿用当前题型：换题不该顺手把「听音辨义」变成「看词选义」 */
+    const next = buildQuestion(candidate, bookWords, {
+      extraPool: bookWords,
+      direction: q.direction || 'en2zh'
+    });
     if (!next) {
       toast('换题失败，请再试一次');
       return;
@@ -644,6 +892,7 @@ export function createChallengeView(opts = {}) {
       renderLevelMap();
       return;
     }
+    flushPendingReveal();
     clearTimers();
     stopSpeaking();
 
@@ -660,16 +909,34 @@ export function createChallengeView(opts = {}) {
         coinsEarned: 0,
         bestStars: stars,
         practice: true,
+        milestones: [],
         round: { ...round }
       };
     } else {
+      /* 里程碑判定必须在 finishLevel **之前**取值（finishLevel 会就地改写 levels） */
+      const levels = store.getState().challengeState.levels;
+      const prevStars = levelStars(levels, round.level);
+      const hadThree = Object.keys(levels || {}).some(
+        (k) => Number(levels[k] && levels[k].stars) === 3
+      );
       const res = store.finishLevel({
         level: round.level,
         bookId: round.bookId,
         qCount: round.qCount,
         correct: round.correct
       });
-      lastResult = { ...res, practice: false, round: { ...round } };
+      lastResult = {
+        ...res,
+        practice: false,
+        milestones: milestonesOf({
+          level: round.level,
+          passed: res.passed,
+          stars: res.stars,
+          prevStars,
+          hadThree
+        }),
+        round: { ...round }
+      };
     }
 
     mode = 'result';
@@ -695,6 +962,13 @@ export function createChallengeView(opts = {}) {
     const total = r.round.qCount;
     const correct = r.round.correct;
     const practice = r.practice === true;
+    /* 最高连击：仅在 ≥2 时显示，1 连击（等于没连击）不值得占一行 */
+    const maxCombo = Math.max(0, Math.round(Number(r.round && r.round.maxCombo) || 0));
+    const milestones = Array.isArray(r.milestones) ? r.milestones : [];
+    const celebrate = milestones.length > 0;
+    /* 同一次结算只撒一次粒子：切 tab 回来重绘不会重播 */
+    const confetti = celebrate && !r.fxShown ? confettiHTML() : '';
+    if (celebrate) r.fxShown = true;
     /* 错题练习不计关卡星：结算页不出现星级行，改为一句静态说明，
        避免「点亮星星」与「不计星」自相矛盾（QA F2）。星级计算本身不动。 */
     const shownStars = practice ? 0 : stars;
@@ -716,6 +990,20 @@ export function createChallengeView(opts = {}) {
         </div>
 
         ${
+          celebrate
+            ? `<div class="cmile">
+                <div class="cmile-fx" aria-hidden="true">${confetti}</div>
+                <b class="cmile-title">${esc(milestones[0].title)}</b>
+                <span class="cmile-sub">${esc(milestones[0].sub)}</span>
+                ${milestones
+                  .slice(1)
+                  .map((m) => `<span class="cmile-extra">${icon('star', 11)} ${esc(m.title)}</span>`)
+                  .join('')}
+              </div>`
+            : ''
+        }
+
+        ${
           practice
             ? `<p class="cresult-practice">${icon('info', 13)} 错题练习不计关卡星</p>`
             : `<div class="cresult-stars" data-stars aria-label="本局 ${stars} 星">${[0, 1, 2].map((i) => `<span class="cresult-star" data-i="${i}">${iconFilled('star', 26)}</span>`).join('')}</div>`
@@ -731,12 +1019,18 @@ export function createChallengeView(opts = {}) {
           ${coinsEarned ? `<span class="chip amber">✦ +${coinsEarned}</span>` : ''}
         </div>
 
-        <div class="cresult-metrics">
+        <div class="cresult-metrics${maxCombo >= 2 ? ' is-four' : ''}">
           <div class="cresult-metric"><b>${correct}/${total}</b><span>答对</span></div>
           <i class="cresult-div" aria-hidden="true"></i>
           <div class="cresult-metric"><b>${Math.round(accuracy * 100)}%</b><span>正确率</span></div>
           <i class="cresult-div" aria-hidden="true"></i>
           <div class="cresult-metric"><b>${practice ? '—' : stars}</b><span>本局星</span></div>
+          ${
+            maxCombo >= 2
+              ? `<i class="cresult-div" aria-hidden="true"></i>
+                 <div class="cresult-metric"><b>×${maxCombo}</b><span>最高连击</span></div>`
+              : ''
+          }
         </div>
 
         ${r.round.hintCount ? `<p class="tiny muted cresult-hint">本局使用道具 ${r.round.hintCount} 次</p>` : ''}
@@ -1185,6 +1479,8 @@ export function createChallengeView(opts = {}) {
   }
 
   function pause() {
+    /* 答错的「先红后绿」还挂着时先兑现，否则切 tab 回来会停在「只标红不揭示」的状态 */
+    flushPendingReveal();
     clearTimers();
     stopSpeaking();
   }

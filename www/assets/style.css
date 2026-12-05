@@ -2162,6 +2162,94 @@ svg { display: block; }
 .rv-heat-legend .rv-heat-cap:first-child { margin-right: 3px; }
 .rv-heat-legend .rv-heat-cap:last-child { margin-left: 3px; }
 
+/* ---- 记忆持久度：一条 100% 宽的横向堆叠条 + 图例 ----
+   用长度做比较（5 段小比例放在环形上会糊成一片角块，横条可以直接比长短）。
+   配色由暖到冷、由浅到深递进：rose → rose×amber → amber → sky → accent，
+   全部引用主题 token，浅 / 深 / 蓝 / 灰四种主题自动跟随，不写死色值。 */
+.rv-dura-card { gap: 12px; }
+.rv-dura-scope {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.rv-dura { display: flex; flex-direction: column; gap: 10px; }
+/* 正向估算那句话：数字给主色，单位与总量退到 muted */
+.rv-dura-know {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.rv-dura-know b {
+  font-size: 13.5px;
+  font-weight: 640;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.rv-dura-know span { font-variant-numeric: tabular-nums; }
+.rv-dura-bar {
+  display: flex;
+  height: 12px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+/* 宽度写在 --w 上：动效只改 width，段内颜色与圆角不受影响 */
+.rv-dura-seg {
+  display: block;
+  flex: none;
+  height: 100%;
+  width: var(--w, 0%);
+}
+.rv-dura-seg.d0, .rv-dura-swatch.d0 { background: var(--rose); }
+.rv-dura-seg.d1, .rv-dura-swatch.d1 { background: color-mix(in srgb, var(--rose) 50%, var(--amber)); }
+.rv-dura-seg.d2, .rv-dura-swatch.d2 { background: var(--amber); }
+.rv-dura-seg.d3, .rv-dura-swatch.d3 { background: var(--sky); }
+.rv-dura-seg.d4, .rv-dura-swatch.d4 { background: var(--accent); }
+/* 首次出现：一次 400ms 宽度展开。只播一次（is-anim 由 JS 在首次渲染时加），
+   reduce-motion 下直接到位，不做任何过渡。 */
+@keyframes rv-dura-grow {
+  from { width: 0; }
+  to { width: var(--w, 0%); }
+}
+.rv-dura-bar.is-anim .rv-dura-seg {
+  animation: rv-dura-grow 400ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .rv-dura-bar.is-anim .rv-dura-seg { animation: none; }
+}
+.rv-dura-legend {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.rv-dura-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+/* 0 词的档位保留（刻度顺序完整），但压得很淡，不抢读数 */
+.rv-dura-row.is-zero { opacity: 0.55; }
+.rv-dura-swatch {
+  display: block;
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 2.5px;
+}
+.rv-dura-name { flex: 1 1 auto; min-width: 0; }
+.rv-dura-count { flex: none; font-weight: 600; color: var(--ink); }
+.rv-dura-row.is-zero .rv-dura-count { color: var(--muted); font-weight: 500; }
+.rv-dura-pct { flex: none; min-width: 34px; text-align: right; color: var(--muted); }
+
 /* 全书进度（未学量用这条细条表示，而不是塞进环形）
    挂在正确率卡底部，用一条发丝线把它和上面的 7 天柱分开 */
 .rv-progress {
@@ -2350,6 +2438,7 @@ svg { display: block; }
   .rv-heat-cell { width: 12px; height: 12px; }
   .rv-heat-legend .rv-heat-cell { width: 9px; height: 9px; }
   .rv-acc-trend { font-size: 10px; padding: 2px 7px; }
+  .rv-dura-row { font-size: 10.5px; }
 }
 
 /* ---- 搜词 ---- */

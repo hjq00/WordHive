@@ -142,11 +142,25 @@ function sequence(baseFreq, ratios, step, dur, wave) {
   });
 }
 
-/** 答对：上行双音（默认 660 → 880Hz，正弦波，柔和衰减） */
-export function playCorrect() {
+/** 连击可升的最高档位（每档 1 个半音，最多升 4 个，避免变成刺耳的高频） */
+export const MAX_COMBO_TIER = 4;
+
+/**
+ * 答对：上行双音（默认 660 → 880Hz，正弦波，柔和衰减）。
+ *
+ * v1.6：支持传入「连击档位」`comboTier`（0–4），每档把整段音高升 1 个半音，
+ * 让连击越多音越亮，但不改变音量（master gain 仍是 0.12，实际峰值 ≈0.108 ≤ 0.14）。
+ * 不传参时行为与旧版完全一致（档位 0）。
+ *
+ * @param {number} [comboTier=0] 0–4 档
+ */
+export function playCorrect(comboTier = 0) {
   if (!enabled) return;
   const p = pack();
-  sequence(660, p.correct, p.duration * 0.85, p.duration * 1.8, p.wave);
+  const tier = Math.max(0, Math.min(MAX_COMBO_TIER, Math.round(Number(comboTier) || 0)));
+  /* 十二平均律：每档 1 个半音 */
+  const bend = Math.pow(2, tier / 12);
+  sequence(660 * bend, p.correct, p.duration * 0.85, p.duration * 1.8, p.wave);
 }
 
 /** 答错：下行短音（默认 300 → 200Hz，三角波，80ms） */

@@ -405,7 +405,8 @@
   height: 100%;
   border-radius: 999px;
   background: var(--accent);
-  transition: width .24s ease-out;
+  /* v1.6：宽度变化走过渡（220ms ease-out），不要瞬间跳 */
+  transition: width .22s ease-out;
 }
 
 .cplay-count {
@@ -421,7 +422,101 @@
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 18px;
+  gap: 14px;
+}
+
+/* ---- 题干区（v1.6：三种题型共用一块固定高度容器） ----
+   固定 min-height 是刻意的：看词选义 / 看义选词 / 听音辨义 三种题干的
+   自然高度差很多，不给下限的话每切一题选项就会上下跳一次。 */
+.cplay-stem {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 124px;
+  padding: 2px 0;
+}
+
+/* 题型标签：一行小字，让用户知道现在在练什么（尤其 audio 题） */
+.cplay-type {
+  font-size: 11px;
+  line-height: 1;
+  letter-spacing: .7px;
+  color: var(--muted);
+}
+
+/* zh2en：中文题干可能很长，允许任意断行，绝不能撑破容器 */
+.cplay-zh {
+  display: block;
+  max-width: 100%;
+  font-size: clamp(23px, 7.6vw, 33px);
+  line-height: 1.4;
+  letter-spacing: -.2px;
+  color: var(--ink);
+  text-align: center;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* audio：大喇叭按钮，触控区 ≥96×96dp */
+.cplay-audio {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 96px;
+  height: 96px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--accent-ink);
+  box-shadow: var(--shadow-sm);
+  transition: transform .12s ease-out, background-color .16s ease-out, border-color .16s ease-out;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.cplay-audio:active {
+  transform: scale(.96);
+}
+
+.cplay-audio:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+/* 连击行：高度恒定，没有徽章时也占位，避免连击出现时把选项往下推 */
+.cplay-combo {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 22px;
+}
+
+.ccombo {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, transparent);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .2px;
+  animation: ccombo-in .18s ease-out;
+}
+
+@keyframes ccombo-in {
+  from {
+    opacity: 0;
+    transform: scale(.9);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
 }
 
 .cplay-word {
@@ -584,6 +679,26 @@
   pointer-events: none;
 }
 
+/* 答对：轻微弹跳回弹（≤240ms，克制到几乎只是「呼吸一下」） */
+.cq-opt.is-pop {
+  animation: cq-pop .22s cubic-bezier(.2, .9, .25, 1);
+}
+
+@keyframes cq-pop {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.03); }
+  100% { transform: scale(1); }
+}
+
+/* zh2en：选项是英文单词，字距略收、字号略大一点更好扫读 */
+.cplay-options.is-en .cq-opt {
+  font-size: 17px;
+}
+
+.cplay-options.is-en .cq-txt {
+  letter-spacing: -.1px;
+}
+
 .cplay-feedback {
   min-height: 22px;
   display: flex;
@@ -707,6 +822,78 @@
   line-height: 1.6;
 }
 
+/* ---- 里程碑庆祝（克制：只有首通第 1/5/10/20/30 关、首次三星才出现） ---- */
+.cmile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 8px 0 2px;
+}
+
+/* 粒子舞台：绝对定位、不拦事件、自身裁切，绝不把结算页撑高 */
+.cmile-fx {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -8px;
+  height: 128px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.cmile-p {
+  position: absolute;
+  top: 4px;
+  display: block;
+  border-radius: 2px;
+  opacity: 0;
+  /* 0.78s + 最多 90ms 延迟 = 870ms，整体控制在 900ms 以内 */
+  animation: cmile-fly .78s cubic-bezier(.2, .7, .35, 1) forwards;
+}
+
+@keyframes cmile-fly {
+  0% {
+    opacity: 1;
+    transform: translate(-50%, 0) rotate(0deg);
+  }
+  70% {
+    opacity: .85;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(calc(-50% + var(--dx)), var(--dy)) rotate(var(--rot));
+  }
+}
+
+.cmile-title {
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: .2px;
+  color: var(--accent-ink);
+}
+
+.cmile-sub {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--muted);
+  text-align: center;
+}
+
+.cmile-extra {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 3px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--amber) 30%, transparent);
+  background: var(--amber-soft);
+  color: var(--ink-2);
+  font-size: 11px;
+}
+
 .cresult-stars {
   display: flex;
   justify-content: center;
@@ -777,6 +964,21 @@
 .cresult-metric span {
   font-size: 11px;
   color: var(--muted);
+  white-space: nowrap;
+}
+
+/* 多了「最高连击」那一列时收一点字号，保证窄屏也不换行 */
+.cresult-metrics.is-four {
+  padding: 14px 8px;
+}
+
+.cresult-metrics.is-four .cresult-metric b {
+  font-size: 15px;
+}
+
+.cresult-metrics.is-four .cresult-metric span {
+  font-size: 10.5px;
+  letter-spacing: -.1px;
 }
 
 .cresult-div {
@@ -1346,6 +1548,15 @@
   .cshop-grid { grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); }
 }
 
+/* 矮屏（老机型 / 小屏横放）：只压行间距与题干留白，
+   绝不压 audio 按钮的 96dp 触控区（无障碍底线高于排版美观） */
+@media (max-height: 700px) {
+  .cplay-stem { min-height: 106px; }
+  .cplay-body { gap: 11px; }
+  .cplay-zh { font-size: clamp(21px, 7vw, 28px); }
+  .cq-opt { min-height: 50px; padding: 10px 13px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .map-node.is-current .node-badge { animation: none; }
   .cresult-star,
@@ -1353,6 +1564,10 @@
   .cplay-progress i { transition: none; }
   .cflip-card { transition: none; }
   .cresult-star.is-on { transform: none; }
+  /* v1.6：减动效时彻底关掉庆祝粒子与连击/弹跳动画（文案仍然显示） */
+  .cmile-p { display: none; }
+  .ccombo,
+  .cq-opt.is-pop { animation: none; }
 }
 
 /* 焦点圈：键盘可达 */

@@ -20,6 +20,8 @@ import { createAIView } from './ai.js';
  * - `store.getState().days`：按天累计 { [dateKey]: { learn, review } }，热力图数据源
  * - `store.getState().cards[*].hist`：每次判定记录 [{ t, g, i }]，g 取 0/1/2
  * - `store.getState().settings.dailyNew`：每日新词目标
+ * - `store.getState().cards[*].interval`：记忆持久度分档依据（下次复习间隔，天）；
+ *   同卡片的 `retention()` 累加即「预计仍记得的词数」（概率期望，非精确值）
  *
  * 交互约定（v1.5 重构）：
  * - 页面骨架（页头 / 子页签 / 两个子页容器）只在首次进入时建一次；
@@ -175,6 +177,142 @@ function heatmapHTML(days, todayKey) {
       </div>
     </div>
   </div>`;
+}
+
+/* ============================================================
+   记忆持久度（对标「记忆持久度」）
+   回答「我记得牢不牢」：按下次复习间隔把已学词分 5 档，
+   用一条 100% 宽的横向堆叠条呈现 + 图例给绝对值。
+   ============================================================ */
+
+/**
+ * 记忆持久度分 5 档（唯一定义，文案与配色都按这张表）。
+ *
+ * 口径：`card.interval` 是「下次复习间隔（天）」，间隔越长说明调度器判断
+ * 这个词记得越牢（FSRS 里对应更大的稳定度 S）。
+ *
+ * 区间为左闭右开：<1 / [1,7) / [7,21) / [21,60) / ≥60。
+ * 即 interval = 7 落在「7–21 天」档，interval = 60 落在「>60 天」档（末端档含 60）。
+ */
+const DURA_TIERS = [
+  { id: 'd0', name: '<1 天', hint: '刚学，最容易忘' },
+  { id: 'd1', name: '1–7 天', hint: '短期记忆' },
+  { id: 'd2', name: '7–21 天', hint: '正在转入长期' },
+  { id: 'd3', name: '21–60 天', hint: '已进入长期' },
+  { id: 'd4', name: '>60 天', hint: '长期记忆' }
+];
+
+/**
+ * 单个 interval（天）落在哪一档。
+ *
+ * @param {number} interval 下次复习间隔（天）
+ * @returns {0|1|2|3|4} 档位下标（越大越牢）
+ */
+function duraTier(interval) {
+  const d = Number(interval) || 0;
+  if (d < 1) return 0;
+  if (d < 7) return 1;
+  if (d < 21) return 2;
+  if (d < 60) return 3;
+  return 4;
+}
+
+/**
+ * 记忆持久度统计。
+ *
+ * `remember` 的口径（重要，别当成精确值）：
+ * - `retention(card)` 是「此刻还能想起这个词」的**概率**（0–1）；
+ * - 把全书已学词的 retention 累加，得到的是「预计仍记得的词数」的**期望值**，
+ *   四舍五入后作为一个正向估计呈现（对标 Anki 的 estimated total knowledge）。
+ * - 它是估算，不是实测：没有任何一次判定能证明某个词「一定还记得」。
+ *
+ * @param {Record<string, object>} cards store.getState().cards（只含已学词）
+ * @returns {{counts:number[], learned:number, remember:number}}
+ */
+function durabilityStats(cards) {
+  const counts = [0, 0, 0, 0, 0];
+  let learned = 0;
+  let expected = 0;
+  Object.values(cards).forEach((c) => {
+    counts[duraTier(c.interval)] += 1;
+    learned += 1;
+    expected += retention(c);
+  });
+  return { counts, learned, remember: Math.round(expected) };
+}
+
+/**
+ * 各档词数 → 整数百分比。用最大余数法，保证合计**恰好** 100（不用 ±1 凑数）。
+ * 0 词的档位不参与进位，避免图例出现「0 词 1%」。
+ *
+ * @param {number[]} counts 各档词数
+ * @param {number} total 已学词总数
+ * @returns {number[]} 与 counts 等长的整数百分比
+ */
+function spreadPct(counts, total) {
+  if (!total) return counts.map(() => 0);
+  const raw = counts.map((n) => (n / total) * 100);
+  const out = raw.map((v) => Math.floor(v));
+  let rest = 100 - out.reduce((sum, v) => sum + v, 0);
+  const order = raw
+    .map((v, i) => ({ i, frac: v - Math.floor(v) }))
+    .sort((a, b) => b.frac - a.frac);
+  for (let k = 0; k < order.length && rest > 0; k += 1) {
+    if (!counts[order[k].i]) continue;
+    out[order[k].i] += 1;
+    rest -= 1;
+  }
+  return out;
+}
+
+/**
+ * 记忆持久度卡内容：一句正向估算 + 100% 横向堆叠条 + 图例。
+ *
+ * 为什么用横向堆叠条而不是甜甜圈：长度可以直接比较，
+ * 5 段小比例在环形上会糊成一片角块。
+ *
+ * @param {{counts:number[], learned:number, remember:number}} stats durabilityStats() 的结果
+ * @param {boolean} animate 仅首次出现时播一次宽度展开（之后刷新不再重播）
+ * @returns {string} HTML
+ */
+function durabilityHTML(stats, animate) {
+  const { counts, learned, remember } = stats;
+  // 一个词都没学过：给一句克制占位，不画空条
+  if (!learned) {
+    return '<p class="rv-empty-note">还没有学过的词。背完第一组，这里会显示你记得多牢。</p>';
+  }
+
+  const pcts = spreadPct(counts, learned);
+  const aria = `记忆持久度分布：共 ${learned} 词，${DURA_TIERS.map(
+    (t, i) => `${t.name} ${counts[i]} 词 ${pcts[i]}%`
+  ).join('，')}`;
+
+  // 只有非 0 的档位才画段，0 宽段不占位也不加 title
+  const segs = DURA_TIERS.map((t, i) =>
+    counts[i]
+      ? `<i class="rv-dura-seg ${t.id}" style="--w:${pcts[i]}%" title="${esc(
+          `${t.name} · ${counts[i]} 词 · ${pcts[i]}%（${t.hint}）`
+        )}"></i>`
+      : ''
+  ).join('');
+
+  // 图例保留全部 5 档（刻度顺序完整），0 词的档位压淡
+  const rows = DURA_TIERS.map(
+    (t, i) => `<li class="rv-dura-row${counts[i] ? '' : ' is-zero'}">
+          <i class="rv-dura-swatch ${t.id}" aria-hidden="true"></i>
+          <span class="rv-dura-name">${esc(t.name)}</span>
+          <b class="rv-dura-count">${counts[i]} 词</b>
+          <span class="rv-dura-pct">${pcts[i]}%</span>
+        </li>`
+  ).join('');
+
+  return `<div class="rv-dura">
+        <p class="rv-dura-know" title="保持率是概率估算，累加起来就是「预计仍记得的词数」，不是实测值">
+          预计还记得 <b>${remember}</b> 词 <span>/ 共学 ${learned} 词</span>
+        </p>
+        <div class="rv-dura-bar${animate ? ' is-anim' : ''}" role="img" aria-label="${esc(aria)}">${segs}</div>
+        <ul class="rv-dura-legend">${rows}</ul>
+      </div>`;
 }
 
 /**
@@ -396,6 +534,8 @@ export function createReviewView({ onGoStudy, initialSub } = {}) {
   let built = false;
   /** 复习概览的滚动位置：子页切走时被 display:none 清零，切回来要还原 */
   let overviewTop = 0;
+  /** 记忆持久度堆叠条是否已播过展开动效（只在首次出现时播一次，刷新不重播） */
+  let duraAnimated = false;
   /** 内层 tab 的数据缓存：切 tab 直接复用，不重算、不重建整页 */
   let listCache = {
     due: [],
@@ -591,10 +731,16 @@ export function createReviewView({ onGoStudy, initialSub } = {}) {
     const retentionClass =
       stats.avgRetention < 0.6 ? 'is-bad' : stats.avgRetention >= 0.8 ? 'is-good' : '';
 
+    /* ---- 记忆持久度（5 档分布 + 预计仍记得的词数） ---- */
+    const dura = durabilityStats(cards);
+
     const days = store.getState().days || {};
 
     const overviewEl = el.querySelector('#rv-overview');
     if (!overviewEl) return;
+    // 首次渲染才播展开动效；之后任何一次刷新都不重播
+    const duraAnim = !duraAnimated;
+    duraAnimated = true;
     overviewEl.innerHTML = `
       <section class="rv-hero">
         <div class="rv-hero-main">
@@ -634,9 +780,22 @@ export function createReviewView({ onGoStudy, initialSub } = {}) {
       <div class="rv-metrics">
         <div class="rv-metric"><b>${stats.counts.mastered}</b><span>已掌握</span></div>
         <div class="rv-metric"><b>${reviewing}</b><span>复习中</span></div>
-        <div class="rv-metric"><b class="${retentionClass}">${retentionValue}%</b><span>保持率</span></div>
+        <div class="rv-metric" title="保持率：预计还能想起的比例，按记忆强度与距上次复习的天数估算">
+          <b class="${retentionClass}">${retentionValue}%</b><span>保持率</span>
+        </div>
         <div class="rv-metric"><b>${todayDone}</b><span>今日已学</span></div>
       </div>
+
+      <section class="rv-card rv-dura-card">
+        <div class="ui-card-header">
+          <div>
+            <h3 class="ui-card-title">记忆持久度</h3>
+            <p class="ui-card-desc">按下次复习间隔分档，间隔越长说明记得越牢</p>
+          </div>
+          <span class="rv-dura-scope" title="已学词 = 学过至少一次的词">已学 ${dura.learned} 词</span>
+        </div>
+        ${durabilityHTML(dura, duraAnim)}
+      </section>
 
       <div class="rv-grid">
         <section class="rv-card">
@@ -698,6 +857,7 @@ export function createReviewView({ onGoStudy, initialSub } = {}) {
       </div>
       <div id="tab-body" class="rv-tab-body">${tabBodyHTML()}</div>
       <p class="rv-note">
+        保持率＝预计还能想起的比例（按记忆强度与距上次复习的天数估算）。
         不认识 10 分钟后重现；模糊与认识按目标保持率自动拉长间隔。
       </p>`;
 
