@@ -497,7 +497,10 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 3px 10px;
+  /* 高度与 .cplay-combo 的占位严格一致：徽章出现/消失都不推动下方选项 */
+  height: 22px;
+  padding: 0 10px;
+  box-sizing: border-box;
   border-radius: 999px;
   border: 1px solid color-mix(in srgb, var(--accent) 34%, transparent);
   background: var(--accent-soft);
