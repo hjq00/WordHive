@@ -24,10 +24,26 @@ export function toast(message, ms = 1900) {
 
 const overlay = () => document.getElementById('overlay');
 
+/**
+ * 正文玻璃层的降级开关（U-玻璃性能）。
+ * sheet 与二级页可以叠加，所以计数而不是布尔值；
+ * 只要还有任意浮层开着，body.has-overlay 就保持，CSS 会把正文的 backdrop-filter 关掉。
+ */
+let overlayCount = 0;
+function enterOverlay() {
+  overlayCount += 1;
+  document.body.classList.add('has-overlay');
+}
+function leaveOverlay() {
+  overlayCount = Math.max(0, overlayCount - 1);
+  if (!overlayCount) document.body.classList.remove('has-overlay');
+}
+
 /* ---------------- 底部抽屉 ---------------- */
 export function openSheet({ title = '', content = '', headExtra = '', onClose } = {}) {
   const layer = overlay();
   layer.classList.add('on');
+  enterOverlay();
   const back = h('<div class="backdrop"></div>');
   const sheet = h(`
     <section class="sheet" role="dialog" aria-modal="true">
@@ -56,6 +72,7 @@ export function openSheet({ title = '', content = '', headExtra = '', onClose } 
     const done = () => {
       layer.innerHTML = '';
       layer.classList.remove('on');
+      leaveOverlay();
       onClose?.();
     };
     setTimeout(done, 320);
@@ -136,6 +153,7 @@ export function pushPage({ title, subtitle = '', content = '', headExtra = '', o
   if (typeof content === 'string') body.innerHTML = content;
   else body.appendChild(content);
   app.appendChild(page);
+  enterOverlay();
   requestAnimationFrame(() => page.classList.add('on'));
 
   let closed = false;
@@ -144,6 +162,7 @@ export function pushPage({ title, subtitle = '', content = '', headExtra = '', o
     closed = true;
     page.classList.remove('on');
     setTimeout(() => page.remove(), 300);
+    leaveOverlay();
     const idx = pageStack.indexOf(api);
     if (idx >= 0) pageStack.splice(idx, 1);
     onClose?.();
@@ -165,12 +184,35 @@ window.addEventListener('popstate', () => {
 });
 
 /* ---------------- 小组件 ---------------- */
+/**
+ * 空状态（全站唯一实现，U1）。
+ *
+ * 两种形态，别再造第三套：
+ * - `emptyState(icon, title, text)` —— 整块空态：图标 + 标题 + 一句说明，用于列表 / 页面级空态；
+ * - `emptyNote(text)` —— 单行占位：用于图表卡、详解面板这类「卡片里某一块没数据」的地方，
+ *   不带图标、不撑高卡片。
+ *
+ * @param {string} iconName icons.js 里的图标名
+ * @param {string} title 标题（短句）
+ * @param {string} text 一句说明
+ * @returns {string} HTML
+ */
 export function emptyState(iconName, title, text) {
   return `<div class="empty">
     <div class="mark">${icon(iconName, 24)}</div>
     <b>${esc(title)}</b>
     <p>${esc(text)}</p>
   </div>`;
+}
+
+/**
+ * 单行空态占位（图表 / 面板内某一块没有数据时用）。
+ *
+ * @param {string} text 一句话，只说「现在没有什么」，不解释原因、不许诺将来
+ * @returns {string} HTML
+ */
+export function emptyNote(text) {
+  return `<p class="empty-note">${esc(text)}</p>`;
 }
 
 export function bars(series) {

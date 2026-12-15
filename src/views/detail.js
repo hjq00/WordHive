@@ -1,12 +1,46 @@
 import { icon, iconFilled } from '../core/icons.js';
-import { esc, openSheet, toast, wordRegex } from '../core/ui.js';
+import { esc, openSheet, toast, wordRegex, emptyNote } from '../core/ui.js';
+import { ALL_WORDS } from '../data/books.js';
+import { ENRICHMENT } from '../data/enrichment.js';
+import { ANTONYMS } from '../data/antonyms.js';
+import { ROOTS_GEN } from '../data/roots-gen.js';
+import { COLLOCATIONS_HIGH } from '../data/collocations-high.js';
 import { speak } from '../core/speech.js';
 import * as store from '../core/store.js';
-import { stateLabel, relativeDue, retention } from '../core/srs.js';
+import { stateLabel, relativeDue, retention, memTierOf, MEM_TIERS } from '../core/srs.js';
 import { syllabify } from '../core/syllable.js';
 
 /** 详解页四个可左右滑动的面板（顺序即 tab 顺序） */
 const PANES = ['联想助记', '词根词缀', '派生', '正反义词', '短语'];
+
+/* 近义/反义词只存英文词形，这里按词表反查中文释义，让 chip 上能直接看到意思。
+   懒建索引：首次用到时扫一遍 ALL_WORDS（约 5000 词，代价一次性）。 */
+let BY_W = null;
+function zhOf(en) {
+  if (!BY_W) {
+    BY_W = new Map();
+    for (const w of ALL_WORDS) {
+      const k = String(w.w || '').toLowerCase();
+      if (!k || BY_W.has(k)) continue;
+      const zh = w.defs && w.defs[0] && w.defs[0][1] ? String(w.defs[0][1]) : '';
+      BY_W.set(k, zh.split(/[；;，,]/)[0].slice(0, 14));
+    }
+  }
+  const k = String(en).toLowerCase();
+  const hit = BY_W.get(k);
+  if (hit) return hit;
+  /* 词书里没有的近义/反义词，再从富化数据（4800 词）里补一次释义 */
+  const extra = ENRICHMENT[k];
+  const zh = extra && extra.defs && extra.defs[0] && extra.defs[0][1];
+  if (!zh) return '';
+  return String(zh).split(/[；;，,]/)[0].slice(0, 14);
+}
+
+/** 近义/反义 chip：英文 + 中文小字，查不到中文时只显示英文 */
+function chipHTML(word, cls) {
+  const zh = zhOf(word);
+  return `<span class="word-chip ${cls}">${esc(word)}${zh ? `<i class="chip-zh">${esc(zh)}</i>` : ''}</span>`;
+}
 
 function markWord(text, word) {
   return esc(text).replace(wordRegex(word), '<em>$1</em>');
@@ -25,11 +59,6 @@ function quoteHTML({ en, zh, src, word }) {
     ${zh ? `<div class="zh">${esc(zh)}</div>` : ''}
     ${src ? `<div class="src">${esc(src)}</div>` : ''}
   </div>`;
-}
-
-/** 空状态：数据缺失时给一行灰色提示，避免出现空白面板 */
-function emptyHTML(text) {
-  return `<p class="det-empty">${esc(text)}</p>`;
 }
 
 /**
@@ -96,18 +125,38 @@ function defLineHTML([pos, cn]) {
 /** 面板 1：联想助记（含词根词缀补充） */
 function mnePaneHTML(word) {
   const mnes = word.mnes || [];
-  if (!mnes.length) return emptyHTML('暂无联想助记');
+  if (!mnes.length) return emptyNote('暂无联想助记');
   return mnes.map((m) => `
       <div class="mne-block">
         <span class="mne-tag">${esc(m.t)}</span>
         <p>${esc(m.x)}</p>
-      </div>`).join('') + '<p class="det-hint">联想只是脚手架：先靠它记住，再靠例句把词义固定住。</p>';
+      </div>`).join('');
 }
 
 /** 面板：词根词缀（独立一页，不再塞进联想助记底部） */
+/* 自带 root 数据里混了少量误拆（如 strengthen 被拆成 the（神））。
+   这里做一层校验：任一词素是功能词或过短，就当作不可信，回退到规则表。 */
+const ROOT_NOISE = new Set(('the and for are but not you all any can had her was one our out day get has him his how man new now old see two way who boy did its let put say she too use '
+  + 'ion ing ent ant ate ary ory ure age ity ty ive ous ful less ness ment able ible al ic ly er or ar en').split(' '));
+function rootPartsTrusted(parts) {
+  if (!parts || !parts.length) return false;
+  return parts.every(([p]) => {
+    const k = String(p || '').toLowerCase().replace(/^-+|-+$/g, '');
+    if (!k) return false;
+    if (ROOT_NOISE.has(k)) return false;
+    if (k.length < 3) return false;
+    return true;
+  });
+}
+
 function rootPaneHTML(word) {
-  const root = word.root;
-  if (!root || !(root.parts || []).length) return emptyHTML('暂无词根词缀');
+  /* 词条自带的 root（来自富化数据）优先，但要过可信校验；否则用规则拆分的补充表 */
+  const key = String(word.w || '').toLowerCase();
+  const own = word.root;
+  const root = (own && rootPartsTrusted(own.parts))
+    ? own
+    : (ROOTS_GEN[key] && rootPartsTrusted(ROOTS_GEN[key]) ? { parts: ROOTS_GEN[key] } : null);
+  if (!root || !(root.parts || []).length) return emptyNote('暂无词根词缀');
   return `<div class="root-parts">
       ${(root.parts || []).map(([t, m]) => `<span class="part"><b>${esc(t)}</b><span>${esc(m)}</span></span>`).join('')}
     </div>
@@ -132,27 +181,34 @@ function derPaneHTML(word) {
       </div>`);
   }
 
-  return out.length ? out.join('') : emptyHTML('暂无派生词');
+  return out.length ? out.join('') : emptyNote('暂无派生词');
 }
 
 /** 面板 3：正反义词（近义 / 反义两行 chip） */
 function synPaneHTML(word) {
   const syn = word.syn || [];
-  const ant = word.ant || [];
-  if (!syn.length && !ant.length) return emptyHTML('暂无近义 / 反义词');
+  /* 反义词优先用词条自带的 ant；没有则查 WordNet 反义表（9585 词）兜底 */
+  const ant = (word.ant && word.ant.length)
+    ? word.ant
+    : (ANTONYMS[String(word.w || '').toLowerCase()] || []);
+  if (!syn.length && !ant.length) return emptyNote('暂无近义 / 反义词');
 
   return `${syn.length ? `
     <div class="det-sub">近义</div>
-    <div class="chip-row">${syn.map((w) => `<span class="word-chip syn">${esc(w)}</span>`).join('')}</div>` : ''}
+    <div class="chip-row">${syn.map((w) => chipHTML(w, 'syn')).join('')}</div>` : ''}
     ${ant.length ? `
     <div class="det-sub">反义</div>
-    <div class="chip-row">${ant.map((w) => `<span class="word-chip ant">${esc(w)}</span>`).join('')}</div>` : ''}`;
+    <div class="chip-row">${ant.map((w) => chipHTML(w, 'ant')).join('')}</div>` : ''}`;
 }
 
 /** 面板 4：短语 / 常用搭配 */
 function colPaneHTML(word) {
-  const col = word.col || [];
-  if (!col.length) return emptyHTML('暂无常用短语');
+  /* 词条自带的 col 优先；没有时用「例句里截取的搭配」兜底 */
+  const key = String(word.w || '').toLowerCase();
+  const col = (word.col && word.col.length)
+    ? word.col
+    : ((COLLOCATIONS_HIGH[key] || []).map(([en, zh]) => en + ' ' + zh));
+  if (!col.length) return emptyNote('暂无常用短语');
   return `<div class="list-lines">
     ${col.map((c) => `<div class="li"><span>· ${esc(c)}</span></div>`).join('')}
   </div>`;
@@ -163,13 +219,18 @@ function colPaneHTML(word) {
  * 详解页与学习卡共用同一份结构，避免两处实现漂移。
  */
 export function swipeBlockHTML(word) {
-  const panes = [mnePaneHTML(word), rootPaneHTML(word), derPaneHTML(word), synPaneHTML(word), colPaneHTML(word)];
+  const all = [mnePaneHTML, rootPaneHTML, derPaneHTML, synPaneHTML, colPaneHTML]
+    .map((fn, i) => ({ label: PANES[i], html: fn(word) }))
+    /* 没有数据的面板（如短语：富化数据里没有 col 字段）直接不出现，
+       不留一排点开就是「暂无内容的空页签」。 */
+    .filter((p) => !p.html.includes('class="empty-note"'));
+  if (!all.length) return '';
   return `<div class="det-swipe-wrap">
     <div class="det-swipe-tabs" role="tablist" aria-label="更多信息">
-      ${PANES.map((name, i) => `<button class="det-tab${i === 0 ? ' is-on' : ''}" data-det-tab="${i}" role="tab" aria-selected="${i === 0 ? 'true' : 'false'}">${esc(name)}</button>`).join('')}
+      ${all.map((p, i) => `<button class="det-tab${i === 0 ? ' is-on' : ''}" data-det-tab="${i}" role="tab" aria-selected="${i === 0 ? 'true' : 'false'}">${esc(p.label)}</button>`).join('')}
     </div>
     <div class="det-swipe" data-det-swipe>
-      ${panes.map((html, i) => `<section class="det-pane" data-pane="${i}" role="tabpanel">${html}</section>`).join('')}
+      ${all.map((p, i) => `<section class="det-pane" data-pane="${i}" role="tabpanel">${p.html}</section>`).join('')}
     </div>
   </div>`;
 }
@@ -179,6 +240,8 @@ export function detailHTML(word) {
   const st = stateLabel(card);
   const fav = store.isFav(word.id);
   const isShow = word.kind === 'show';
+  const tierIdx = card ? memTierOf(card) : -1;
+  const tier = tierIdx >= 0 ? MEM_TIERS[tierIdx] : null;
 
   /* 纵向固定顺序：单词 → 音标/发音 → 释义 → 例句 → 注释 → 四页滑动区 → 状态 */
   return `
@@ -207,7 +270,7 @@ export function detailHTML(word) {
 
     <div class="det-sec">
       <h4>例句</h4>
-      ${word.ex ? quoteHTML({ en: word.ex.en, zh: word.ex.zh, word: word.w }) : emptyHTML('暂无例句')}
+      ${word.ex ? quoteHTML({ en: word.ex.en, zh: word.ex.zh, word: word.w }) : emptyNote('暂无例句')}
       ${word.real ? `
         <div class="det-sub">${isShow ? '影视台词' : '真题例句'}</div>
         ${quoteHTML({ en: word.real.en, zh: word.real.zh, src: word.real.src, word: word.w })}` : ''}
@@ -220,7 +283,7 @@ export function detailHTML(word) {
 
     ${swipeBlockHTML(word)}
 
-    ${word.basic ? `<p class="det-note" style="margin-top:18px">${word.src?.includes('OCR') ? '词条由红宝书扫描件 OCR 生成，建议对照原书抽查；暂无联想与真题精讲。' : '词条来自 ECDICT（MIT）· 当前为大纲速刷版，暂无联想与真题精讲。'}</p>` : ''}
+    ${word.basic ? `<p class="det-note" style="margin-top:18px">${word.src?.includes('OCR') ? '词条由红宝书扫描件 OCR 生成，建议对照原书抽查。' : '词条来自 ECDICT（MIT）'}</p>` : ''}
 
     <div class="det-foot">
       <div class="row between">
@@ -234,6 +297,14 @@ export function detailHTML(word) {
       <div class="row between" style="margin-top:8px">
         <span class="tiny" style="color:var(--muted)">记忆保持率</span>
         <span class="tiny">${card ? Math.round(retention(card) * 100) + '%' : '—'}</span>
+      </div>
+      <div class="row between" style="margin-top:8px">
+        <span class="tiny" style="color:var(--muted)">记忆持久度</span>
+        ${card ? `<span class="det-mem">
+          <span class="det-mem-dots" aria-hidden="true">${MEM_TIERS.map((t, k) => `<i class="${t.key}${k === tierIdx ? ' is-on' : ''}"></i>`).join('')}</span>
+          <b class="det-mem-name">${esc(tier.name)}</b>
+          <span class="det-mem-s">s ${Number(card.s || 0).toFixed(1)} 天</span>
+        </span>` : '<span class="tiny">—</span>'}
       </div>
     </div>
   </div>`;

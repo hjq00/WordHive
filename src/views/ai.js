@@ -102,7 +102,7 @@ export function createAIView({ onGoStudy } = {}) {
               .map((w) => `<button class="pick ${picked.has(w.id) ? 'on' : ''}" data-pick="${w.id}">${esc(w.w)}</button>`)
               .join('')}
           </div>
-          <p class="hint">默认取最近标记为“不认识 / 学习中”的词；本地生成需要例句，大纲词建议接入大模型。</p>
+          <p class="hint">默认取最近标记为「不认识 / 学习中」的词</p>
         </div>
 
         <button class="btn primary block" data-gen ${busy ? 'disabled' : ''}>
@@ -110,8 +110,8 @@ export function createAIView({ onGoStudy } = {}) {
         </button>
         <p class="tiny muted" style="margin:10px 2px 0;line-height:1.6">
           ${hasLLM(st.settings)
-            ? `将调用 ${esc(st.settings.api.model || '已配置模型')}，失败自动回退本地引擎。`
-            : '当前使用本地引擎：用目标词的真题例句串成短文，离线可用。可在「我的 → 大模型」接入 API 获得更自然的生成。'}
+            ? `将调用 ${esc(st.settings.api.model || '已配置模型')}，失败回退本地引擎。`
+            : '本地引擎，离线可用，需要目标词有例句。接入大模型可生成更自然的文章。'}
         </p>
       </div>
 

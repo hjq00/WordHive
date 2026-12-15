@@ -7,6 +7,7 @@ import { speak, speakSequence, stopSpeaking, speechSupported } from '../core/spe
 import * as store from '../core/store.js';
 import { openWordDetail } from './detail.js';
 import { searchButtonHTML, bindSearchButton } from './search.js';
+import { themeButtonHTML } from '../core/theme.js';
 
 const TABS = [
   { id: 'read', name: '真题阅读', icon: 'bookOpen' },
@@ -55,7 +56,7 @@ function readingPage(item) {
         ${item.tags.map((t) => `<span class="chip">${esc(t)}</span>`).join('')}
       </div>
       <h1>${esc(item.title)}</h1>
-      <p class="sub">${esc(item.titleZh)} · 点击划线词查看详解</p>
+      <p class="sub">${esc(item.titleZh)}</p>
     </div>
     <div id="paras">
       ${item.paras
@@ -234,7 +235,7 @@ function listeningPage(item) {
         <span class="chip">约 ${Math.round(item.seconds / 60)} 分钟</span>
       </div>
       <h1>${esc(item.title)}</h1>
-      <p class="sub">${esc(item.titleZh)} · 先盲听，再逐句精听</p>
+      <p class="sub">${esc(item.titleZh)}</p>
     </div>
     <div class="toolbar">
       <button class="chip-btn" data-play>${icon('play', 13)} 连播</button>
@@ -264,9 +265,6 @@ function listeningPage(item) {
           .join('')}
       </div>
     </div>
-    <p class="tiny muted" style="margin:18px 2px 0;line-height:1.6">
-      语音由浏览器语音合成生成，音色取决于设备。真人口音与连读仍需配合真实语料练习。
-    </p>
   </div>`);
 
   let cancel = null;
@@ -409,14 +407,11 @@ function lecturePage(start = 0) {
     <div class="lecture-body">
       <span class="chip sky" data-no></span>
       <h2 data-title></h2>
-      <p class="tiny muted" style="margin:0" data-hint>本地视频课 · 需要手机里已有视频文件</p>
+      <p class="tiny muted" style="margin:0" data-hint>在线播放 · 云端视频</p>
       <div class="row" style="gap:8px;margin-top:16px">
         <button class="btn ghost" data-prev style="flex:1">上一讲</button>
         <button class="btn primary" data-next style="flex:1">下一讲</button>
       </div>
-      <p class="tiny muted" style="margin-top:14px;line-height:1.65">
-        视频从云端播放，需要联网；如需离线观看，可用上面的按钮选择手机里的本地视频。
-      </p>
     </div>
   </div>`);
   let video = null;
@@ -575,7 +570,8 @@ export function createLibraryView() {
     <div class="page">
       <div class="page-head">
         <div><h1>素材</h1><p class="sub">在真实语境里再遇见这些词</p></div>
-        <div class="row" style="gap:8px;align-items:center">
+        <div class="row" style="gap:6px;align-items:center">
+          ${themeButtonHTML()}
           ${searchButtonHTML()}
           <span class="ui-badge">${total} 篇 · ${LECTURES.length} 视频</span>
         </div>

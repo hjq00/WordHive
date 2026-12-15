@@ -7,6 +7,8 @@ import { openWordDetail, sylToggleAttrs, bindSyllableToggle, swipeBlockHTML, bin
 import { BOOKS } from '../data/books.js';
 import { sensOf } from '../core/sens.js';
 import { searchButtonHTML, bindSearchButton } from './search.js';
+import { themeButtonHTML } from '../core/theme.js';
+import { playWordHiveIntro } from './intro.js';
 
 const RING = 2 * Math.PI * 9;
 let lastDeck = null;
@@ -26,15 +28,37 @@ function exHTML(word) {
   return esc(word.ex.en).replace(wordRegex(word.w), '<em>$1</em>');
 }
 
+/**
+ * 复习卡三档按钮：忘记 / 模糊 / 认识。
+ * 主交互（按钮优先），未点击时仍由停留时长自动判定兜底。
+ * 按钮内的小字是该档对应的预期间隔，点之前就能看到代价。
+ */
+function gradeBarHTML(word) {
+  /* 选择模式下学习卡也要三档按钮，而新词还没卡：用空白卡预览间隔即可 */
+  const card = store.getState().cards[word.id] || blankCard();
+  const options = previewIntervals(card, Date.now(), store.getState().settings.targetRetention);
+  return `<div class="grade-bar" role="group" aria-label="本次记忆程度">
+    ${options.map((o) => `<button class="grade-btn ${o.color}" data-grade="${o.key}" aria-label="${esc(o.name)}，${esc(o.label)}">
+      <b>${esc(o.name)}</b><span>${esc(o.label)}</span>
+    </button>`).join('')}
+  </div>`;
+}
 
-function slideHTML(word, i, total, mode, settings) {
+
+function slideHTML(word, i, total, mode, settings, choose = false) {
   const card = store.getState().cards[word.id];
   const fav = store.isFav(word.id);
   const showMeta = mode === 'review' && card;
   const st = stateLabel(card);
+  /* 三档按钮：复习卡恒有（兜底修正）；选择模式下学习卡也必须有（唯一的翻页方式） */
+  const showGradeBar = mode === 'review' || choose;
+  /* 选择模式下上滑无效，底部提示改成「点按钮」 */
+  const footHint = choose
+    ? `${icon('chevronDown', 12)} 点下方三档进入下一张`
+    : `${icon('chevronUp', 12)} 上滑下一个`;
 
   return `
-  <div class="slide" data-i="${i}" data-id="${word.id}">
+  <div class="slide${mode === 'review' ? ' slide-review' : ''}${word.sent ? ' is-sent' : ''}" data-i="${i}" data-id="${word.id}">
     <span class="bg-wm" aria-hidden="true">${esc(word.w)}</span>
     <header class="word-hero">
       <div class="hero-top">
@@ -73,7 +97,7 @@ function slideHTML(word, i, total, mode, settings) {
           <button class="speak" data-say-ex="uk" aria-label="英音朗读例句" title="英音朗读例句">${icon('volume', 12)}UK</button>
         </div>
         ${word.ex.zh ? `<p class="ex-zh">${esc(word.ex.zh)}</p>` : ''}
-      </div>` : `<p class="basic-note">${word.src?.includes('OCR') ? '扫描 OCR 词条 · 建议抽查释义，暂无例句' : '大纲词 · 暂无例句，先把释义和词形记牢'}</p>`}
+      </div>` : `<p class="basic-note" title="${word.src?.includes('OCR') ? '扫描 OCR 词条 · 建议抽查释义，暂无例句' : '大纲词 · 暂无例句，先把释义和词形记牢'}">暂无例句</p>`}
 
       ${word.real ? `<button class="real-hint" data-detail>
         ${icon('bookOpen', 13)}
@@ -85,9 +109,10 @@ function slideHTML(word, i, total, mode, settings) {
 
       <div class="card-foot">
         ${mode === 'learn' ? '' : `<button class="detail-link" data-detail>完整详解 ${icon('chevronRight', 13)}</button>`}
-        <span class="swipe-hint">${icon('chevronUp', 12)} 上滑下一个</span>
+        <span class="swipe-hint">${footHint}</span>
       </div>
     </article>
+    ${showGradeBar ? gradeBarHTML(word) : ''}
   </div>`;
 }
 
@@ -125,28 +150,42 @@ function doneSlideHTML(hideMore = false, mode = 'learn') {
 
 /**
  * 把一个词卡队列挂到容器上：滑动切换 + 停留判定 + 收藏 + 详解
+ *
+ * 两种背词模式（settings.recallMode，在「我的」页切换）：
+ * - 'swipe'  上下刷词（默认）：滑动翻页，停留时长自动判定，三档按钮兜底修正；
+ * - 'choose' 选择模式：**完全不看停留时间**，滑动 / 方向键一律无效，
+ *            必须点「不认识 / 模糊 / 认识」才落库并翻到下一张。
+ * 模式在挂载时读取（切换模式会重挂整个队列，见 createStudyView.refresh）。
  */
 export function mountDeck(deckEl, words, opts = {}) {
   const mode = opts.mode || 'learn';
   const settings = store.getState().settings;
+  const choose = settings.recallMode === 'choose';
   const sens = sensOf(settings);
-  deckEl.innerHTML = words.map((w, i) => slideHTML(w, i, words.length, mode, settings)).join('') + doneSlideHTML(opts.hideMore, mode);
+  deckEl.innerHTML = words.map((w, i) => slideHTML(w, i, words.length, mode, settings, choose)).join('') + doneSlideHTML(opts.hideMore, mode);
   /* 单词点击切换音节（每张卡独立绑定，幂等，不参与判定信号） */
   bindSyllableToggle(deckEl);
   bindSwipe(deckEl);
 
   const slides = [...deckEl.querySelectorAll('.slide')];
+  /* 首屏就要有 is-active，否则三档按钮（.slide.is-active 才显示）会一直隐藏 */
+  slides[0]?.classList.add('is-active');
   const graded = new Map();
   const session = { 0: 0, 1: 0, 2: 0 };
   let active = -1;
   let dwellStart = 0;
   let acc = 0;
-  let sig = { audio: 0, detail: false, fav: false };
+  let sig = { audio: 0, detail: false, fav: false, peek: false };
   let raf = null;
   let ticker = null;
   let finished = false;
   let cancelAuto = null;
   let autoArmed = false;
+  /* 选择模式：本卡是否已经提示过「点按钮」、上次弹回的时机（防止和滚动打架） */
+  let hintShown = false;
+  let bounceAt = 0;
+  /* 选择模式下切卡不落库，只把本次真实停留时长暂存到这里，点三档时一并传给 gradeWord */
+  const pendingDwell = new Map();
   const autoEvents = [];
 
   function cancelAutoSpeech() {
@@ -189,7 +228,25 @@ export function mountDeck(deckEl, words, opts = {}) {
     if (!pill) return;
     const txt = pill.querySelector('.dwell-txt');
     pill.classList.remove('g0', 'g1', 'g2', 'live', 'mid', 'over');
+    /* 三档按钮同步选中态：自动判定与手动点选都走这里 */
+    const bar = slides[i]?.querySelector('.grade-bar');
+    if (bar) {
+      bar.querySelectorAll('[data-grade]').forEach((b) => {
+        b.classList.toggle('is-on', grade !== undefined && Number(b.dataset.grade) === grade);
+      });
+    }
     if (grade === undefined) {
+      /* 选择模式不看停留时间：判定环不跑秒表，只提示「等你点三档」 */
+      if (choose) {
+        pill.classList.add('live');
+        txt.textContent = '手动';
+        const ring0 = ringOf(i);
+        if (ring0) {
+          ring0.style.strokeDashoffset = String(RING);
+          ring0.style.stroke = 'var(--line-strong)';
+        }
+        return;
+      }
       pill.classList.add('live');
       pill.classList.toggle('mid', sec > sens.fast && sec <= sens.slow);
       pill.classList.toggle('over', sec > sens.slow);
@@ -247,7 +304,9 @@ export function mountDeck(deckEl, words, opts = {}) {
     if (sec > 60) return 1;
     let grade = sec <= sens.fast ? 2 : sec <= sens.slow ? 1 : 0;
     if (s.audio >= 2 && grade > 1) grade = 1;
-    if (s.detail || s.fav) grade = Math.min(grade, 1);
+    /* 翻过卡片里的联想助记 / 词根 / 派生 / 正反义词，说明是「看过资料才想起来」，
+       不该按停留时长判「认识」，也不该直接判「不认识」——统一压到「模糊」。 */
+    if (s.detail || s.fav || s.peek) grade = Math.min(grade, 1);
     return grade;
   }
 
@@ -263,6 +322,12 @@ export function mountDeck(deckEl, words, opts = {}) {
     const word = words[i];
     const total = (acc + (dwellStart ? performance.now() - dwellStart : 0)) / 1000;
     const sec = Math.min(60, total);
+    if (choose) {
+      /* 选择模式：切卡**不落库**、不判定。
+         只把这次的真实停留时长记下来，等用户点三档时随 gradeWord 一起传。 */
+      if (!graded.has(word.id)) pendingDwell.set(word.id, Math.round(sec * 1000));
+      return;
+    }
     if (!graded.has(word.id)) {
       /* 判定读真实秒数（total），否则 >60s 的例外永远触发不到；落库仍存截断后的 60s */
       const grade = decide(total, sig);
@@ -279,10 +344,16 @@ export function mountDeck(deckEl, words, opts = {}) {
   }
 
   function setActive(i) {
+    /* 三档按钮是 fixed 底栏（sticky 在 .slide 的 overflow:hidden 里不生效，会压到 tabbar 底下），
+       只让当前这张卡显示，否则多张卡的按钮会叠在同一位置。
+       这行必须在提前 return 之前——首次渲染时 active 可能已经等于 i，否则第一张卡永远没有 is-active。 */
+    slides.forEach((el, k) => el.classList.toggle('is-active', k === i));
     if (i === active) return;
     finish(active);
     active = i;
     acc = 0;
+    /* 换卡了：允许新卡再提示一次「点按钮进入下一张」 */
+    hintShown = false;
     opts.onProgress?.(Math.min(i, words.length), words.length);
 
     if (i >= words.length) {
@@ -295,6 +366,9 @@ export function mountDeck(deckEl, words, opts = {}) {
         if (stat) {
           stat.innerHTML = `<span><b>${session[2]}</b>认识</span><span><b>${session[1]}</b>模糊</span><span><b>${session[0]}</b>不认识</span>`;
         }
+        /* 选择模式没有「停留时长」这回事，完成页文案换成「按你的选择记进曲线」 */
+        const doneText = slides[i]?.querySelector('[data-done-text]');
+        if (doneText && choose) doneText.textContent = '每个词都按你点的三档记进了记忆曲线。不用赶进度，随时停下。';
       }
       cancelAutoSpeech();
       return;
@@ -308,9 +382,19 @@ export function mountDeck(deckEl, words, opts = {}) {
     }
 
     dwellStart = performance.now();
-    sig = { audio: 0, detail: false, fav: false };
+    sig = { audio: 0, detail: false, fav: false, peek: false };
     paintPill(i, undefined, 0);
     if (autoArmed) autoSpeak(i);
+  }
+
+  /**
+   * 选择模式：检查一次「从 active 滑到 best」会不会跨过还没判定的卡。
+   * 只拦向前（best > active）的方向 —— 往回看已判定的词是允许的，
+   * 但「从上一张进入一张还没判定的卡」必须放行，否则用户回看后就再也回不到待判定的卡。
+   */
+  function skipsUngraded(from, to) {
+    if (from < 0 || to <= from) return false;
+    return words.slice(from, to).some((w) => !graded.has(w.id));
   }
 
   function onScroll() {
@@ -326,7 +410,24 @@ export function mountDeck(deckEl, words, opts = {}) {
         best = idx;
       }
     });
-    if (bestOverlap > 0 && best !== active) setActive(best);
+    if (bestOverlap > 0 && best !== active) {
+      /* 选择模式：滑动跳过无效。把 deck 弹回当前卡，并提示「点三档」。
+         与 scroll-snap 不冲突：snap 负责一次手势最多一格，弹回负责把落点钉回当前卡。 */
+      if (choose && skipsUngraded(active, best)) {
+        if (!hintShown) {
+          hintShown = true;
+          toast('点「认识 / 模糊 / 不认识」进入下一张');
+        }
+        /* 200ms 节流：拖动过程中 scrollTo 会被原生滚动反复打断，不必每一帧都发一次 */
+        const now = performance.now();
+        if (now - bounceAt > 200) {
+          bounceAt = now;
+          deckEl.scrollTo({ top: slides[active].offsetTop, behavior: 'smooth' });
+        }
+        return;
+      }
+      setActive(best);
+    }
   }
 
   deckEl.addEventListener('scroll', () => {
@@ -395,6 +496,8 @@ export function mountDeck(deckEl, words, opts = {}) {
 
   ticker = setInterval(() => {
     if (active < 0 || active >= words.length || document.hidden) return;
+    /* 选择模式不跑秒表：判定只看用户点的三档 */
+    if (choose) return;
     if (!dwellStart) return;
     if (graded.has(words[active].id)) return;
     paintPill(active, undefined, (acc + performance.now() - dwellStart) / 1000);
@@ -441,6 +544,27 @@ export function mountDeck(deckEl, words, opts = {}) {
     const word = words[i];
     if (!word) return;
 
+    /* 复习卡三档按钮：按钮优先，判定后立刻翻到下一张。
+       自动判定（停留时长）仍保留为“没点按钮就滑走”时的兜底。 */
+    const gbtn = e.target.closest('[data-grade]');
+    if (gbtn) {
+      if (graded.has(word.id)) return;
+      const g = Number(gbtn.dataset.grade);
+      if (!(g === 0 || g === 1 || g === 2)) return;
+      /* 停留时长：选择模式下这张卡可能被弹回过几次，累计时间都在 acc + dwellStart 里；
+         pendingDwell 只在 destroy 等提前结算场景兜底。 */
+      const liveMs = acc + (active === i && dwellStart ? performance.now() - dwellStart : 0);
+      const sec = Math.min(60, Math.max(0, Math.max(liveMs, pendingDwell.get(word.id) || 0) / 1000));
+      store.gradeWord(word.id, g, { auto: false, dwell: Math.round(sec * 1000) });
+      graded.set(word.id, g);
+      session[g] += 1;
+      paintPill(i, g, sec);
+      opts.onGraded?.(word, g, sec);
+      const next = Math.min(slides.length - 1, i + 1);
+      if (!finished) deckEl.scrollTo({ top: slides[next].offsetTop, behavior: 'smooth' });
+      return;
+    }
+
     const star = e.target.closest('[data-star]');
     if (star) {
       const on = store.toggleFav(word.id);
@@ -486,6 +610,13 @@ export function mountDeck(deckEl, words, opts = {}) {
       return;
     }
 
+    /* 卡片内的信息页签（联想助记 / 词根词缀 / 派生 / 正反义词 / 短语）：
+       看过就算「需要再确认一次」，判定最多压到「模糊」。 */
+    if (e.target.closest('[data-det-tab]')) {
+      sig.peek = true;
+      return;
+    }
+
     if (e.target.closest('[data-detail]')) {
       cancelAutoSpeech();
       sig.detail = true;
@@ -504,6 +635,14 @@ export function mountDeck(deckEl, words, opts = {}) {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       const dir = e.key === 'ArrowDown' ? 1 : -1;
+      /* 选择模式：未判定的卡不能靠方向键翻过去（与滑动拦截同一口径） */
+      if (choose && dir > 0 && active >= 0 && active < words.length && !graded.has(words[active].id)) {
+        if (!hintShown) {
+          hintShown = true;
+          toast('点「认识 / 模糊 / 不认识」进入下一张');
+        }
+        return;
+      }
       const next = Math.max(0, Math.min(slides.length - 1, active + dir));
       deckEl.scrollTo({ top: slides[next].offsetTop, behavior: 'smooth' });
     }
@@ -579,7 +718,7 @@ export function openGradeSheet(word, existing, onChange) {
   const content = h(`
     <div>
       <p class="small" style="margin:0 0 14px;color:var(--muted);line-height:1.65">
-        系统按停留时长自动判定。若判得不准，可以在这里改一次，之后仍按记忆曲线安排。
+        判得不准可以在这里改一次。
       </p>
       <div class="grade-list">
         ${options
@@ -593,9 +732,6 @@ export function openGradeSheet(word, existing, onChange) {
           )
           .join('')}
       </div>
-      <p class="tiny" style="margin:14px 0 0;color:var(--muted);line-height:1.6">
-        “不认识”会在 10 分钟后再次出现；“模糊”约半天；“认识”按当前间隔的 2.5 倍往后推。
-      </p>
     </div>`);
   const sheet = openSheet({ title: `判定 · ${word.w}`, content });
   content.querySelectorAll('[data-g]').forEach((btn) => {
@@ -610,65 +746,194 @@ export function openGradeSheet(word, existing, onChange) {
 }
 
 /* ---------------- 学习页 ---------------- */
-export function createStudyView({ onBookChange, onGoReview } = {}) {
+
+/** 首页背景克制蜂窝经纬底纹（无缝承接开场「蜂窝网络」动画） */
+const HIVE_BG_SVG = `<svg class="hive-home-bg" viewBox="0 0 420 260" fill="none" aria-hidden="true">
+  <defs>
+    <pattern id="wh-hex-pat" width="52" height="45" patternUnits="userSpaceOnUse">
+      <path d="M26 0 L52 15 L52 30 L26 45 L0 30 L0 15 Z" stroke="currentColor" stroke-width="0.85" fill="none"/>
+      <path d="M52 15 L78 0 M52 30 L78 45 M0 15 L-26 0 M0 30 L-26 45" stroke="currentColor" stroke-width="0.85" fill="none"/>
+    </pattern>
+    <radialGradient id="wh-hex-fade" cx="50%" cy="22%" r="68%">
+      <stop offset="0%" stop-color="#fff" stop-opacity="1"/>
+      <stop offset="100%" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
+    <mask id="wh-hex-mask"><rect width="420" height="260" fill="url(#wh-hex-fade)"/></mask>
+  </defs>
+  <rect width="420" height="260" fill="url(#wh-hex-pat)" mask="url(#wh-hex-mask)"/>
+</svg>`;
+
+/** 7 格活体蜂巢簇（中心格 = 今日，外环 6 格 = 近 6 日真实酿词热力） */
+function hiveClusterSVG(series) {
+  const days = Array.isArray(series) && series.length >= 7 ? series.slice(-7) : [];
+  /* 中心 (56, 54) + 外环 6 格（半径 r=16.5，紧凑蜂窝排列） */
+  const r = 16.5;
+  const dist = r * 1.84;
+  const coords = [
+    ...Array.from({ length: 6 }, (_, i) => {
+      const a = (Math.PI / 3) * i - Math.PI / 2;
+      return { x: 56 + dist * Math.cos(a), y: 54 + dist * Math.sin(a), isToday: false };
+    }),
+    { x: 56, y: 54, isToday: true }
+  ];
+  const hexPts = (cx, cy, rad) =>
+    Array.from({ length: 6 }, (_, k) => {
+      const a = (Math.PI / 3) * k - Math.PI / 6;
+      return `${(cx + rad * Math.cos(a)).toFixed(1)},${(cy + rad * Math.sin(a)).toFixed(1)}`;
+    }).join(' ');
+
+  const cells = coords.map((pos, idx) => {
+    const d = days[idx] || { label: '', learn: 0, review: 0 };
+    const total = (d.learn || 0) + (d.review || 0);
+    const lv = total >= 20 ? 3 : total >= 8 ? 2 : total > 0 ? 1 : 0;
+    return `<g class="hhc-cell lv-${lv}${pos.isToday ? ' is-today' : ''}">
+      <polygon points="${hexPts(pos.x, pos.y, r - 1.2)}"/>
+      ${pos.isToday ? `<circle class="hhc-dot" cx="${pos.x}" cy="${pos.y}" r="2.6"/>` : ''}
+    </g>`;
+  }).join('');
+
+  return `<svg class="home-hex-svg" viewBox="0 0 112 108" role="img" aria-label="近 7 天酿词蜂巢热力">${cells}</svg>`;
+}
+
+export function createStudyView({ onBookChange, onGoReview, onGoChallenge } = {}) {
   const el = h('<div class="screen" id="study-screen"></div>');
   let deck = null;
   let started = false;
   /** 当前已渲染的词书 id，用来发现「在别的 tab 换了词书」 */
   let renderedBookId = null;
+  /** 当前已挂载队列的背词模式：在「我的」切了模式，回来自动重挂（否则旧队列还在用旧规则） */
+  let renderedRecallMode = null;
   /** 开始界面的依次入场动画只播一次（再次进入不重播） */
   let readyIntroPlayed = false;
 
   /**
-   * 开始界面：不挂载卡片、不启动停留计时，给用户反应时间。
-   *
-   * 视觉为「苹果式」克制版：圆形徽章 + 紧字距大标题 + 一张三列数据卡 + 轻量规则说明 + 主/次按钮。
-   * 入场动画靠内联 `--d`（序号）× 40ms 的 animation-delay 实现，只在首次渲染加 `.ready-in`；
-   * `prefers-reduced-motion` 下由 CSS 直接关掉。
+   * WordHive 首页（蜂窝建筑标本美学 × SuperOPC 1px 细线 Bento）：
+   *   顶栏（品牌蜂巢徽标可重播入场动画 + 日夜切换 + 搜词）
+   *   主英雄卡（四角配准角标 + 当前词书进度 + 7 格近 7 天活体蜂巢热力）
+   *   3 格共享 1px 细线数据 Bento（今日新词 / 待复习 / 连续酿词）
+   *   高对比实心主按钮 + 闯关/复习双快捷入口
    */
   function readyHTML() {
     const book = store.currentBook();
+    const prog = store.bookProgress();
     const queue = store.newQueue();
     const due = store.dueQueue().length;
-    const learned = store.learnedToday();
+    const stats = store.stats();
+    const series = store.weekSeries();
+    const challenge = store.challengeSummary();
+    const recall = store.recallMode();
+    const pct = Math.round((prog.pct || 0) * 100);
     const playIntro = !readyIntroPlayed;
     readyIntroPlayed = true;
     const anim = playIntro ? ' ready-anim' : '';
     const step = (i) => `style="--d:${i}"`;
 
     return `
-      <div class="ready">
-        ${searchButtonHTML()}
-        <div class="ready-inner${playIntro ? ' ready-in' : ''}">
-          <div class="ready-mark${anim}" ${step(0)}>${icon('bookOpen', 26)}</div>
-          <h1 class="ready-title${anim}" ${step(1)}>${esc(book.name)}</h1>
-          <p class="ready-sub${anim}" ${step(2)}>${esc(book.subtitle)}</p>
+      <div class="ready home-hive">
+        ${HIVE_BG_SVG}
+        <header class="home-topbar">
+          <button class="home-brand" data-replay-intro aria-label="重播 WordHive 金蜂入蜜开场动画" title="点击重播开场动画">
+            <span class="hb-hex" aria-hidden="true">
+              <svg viewBox="0 0 28 28" fill="none">
+                <polygon points="14,2 24.5,8 24.5,20 14,26 3.5,20 3.5,8" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.14"/>
+                <circle cx="14" cy="14" r="2.6" fill="currentColor"/>
+              </svg>
+            </span>
+            <span class="hb-txt">
+              <b>WordHive</b>
+              <em>把单词酿成记忆</em>
+            </span>
+          </button>
+          <div class="home-top-actions">
+            ${themeButtonHTML()}
+            ${searchButtonHTML()}
+          </div>
+        </header>
 
-          <div class="ready-card${anim}" ${step(3)}>
-            <div class="ready-stat">
-              <b class="ready-num${queue.length ? ' is-on' : ''}">${queue.length}</b>
+        <div class="home-body${playIntro ? ' ready-in' : ''}">
+          <section class="home-hero${anim}" ${step(0)}>
+            <i class="hc-corner tl" aria-hidden="true"></i>
+            <i class="hc-corner tr" aria-hidden="true"></i>
+            <i class="hc-corner bl" aria-hidden="true"></i>
+            <i class="hc-corner br" aria-hidden="true"></i>
+
+            <div class="hh-main">
+              <div class="hh-eyebrow"><i class="hh-live" aria-hidden="true"></i>CURRENT HIVE · ${esc(book.short)}</div>
+              <h1 class="hh-title">${esc(book.name)}</h1>
+              <p class="hh-sub">${esc(book.subtitle)}</p>
+
+              <div class="hh-prog">
+                <div class="hh-prog-bar"><i style="width:${pct}%"></i></div>
+                <div class="hh-prog-meta">
+                  <span>已酿 <b>${prog.learned}</b> / ${prog.total} 词</span>
+                  <b>${pct}%</b>
+                </div>
+              </div>
+
+              <button class="hh-switch" data-book>
+                <span>切换词书</span>
+                ${icon('chevronRight', 13)}
+              </button>
+            </div>
+
+            <div class="hh-cluster">
+              ${hiveClusterSVG(series)}
+              <span class="hh-cluster-lbl">7D HIVE</span>
+            </div>
+          </section>
+
+          <div class="home-bento${anim}" ${step(1)}>
+            <div class="hb-cell">
+              <b class="${queue.length ? 'is-accent' : ''}">${queue.length}</b>
               <span>今日新词</span>
             </div>
-            <div class="ready-stat">
-              <b class="ready-num${due ? ' is-accent' : ''}">${due}</b>
+            <button class="hb-cell is-btn" data-review aria-label="去复习 ${due} 个待复习词">
+              <b class="${due ? 'is-amber' : ''}">${due}</b>
               <span>待复习</span>
-            </div>
-            <div class="ready-stat">
-              <b class="ready-num${learned ? ' is-accent' : ''}">${learned}</b>
-              <span>今日已学</span>
+            </button>
+            <div class="hb-cell">
+              <b class="is-amber">${stats.streak}<small>d</small></b>
+              <span>连续酿词</span>
             </div>
           </div>
 
-          <div class="ready-rule${anim}" ${step(4)}>
-            ${icon('timer', 16)}
-            <p>点「开始」后才计时。快速划过记「认识」，停留越久越可能记「不认识」；判得不准可在卡片右上角改。</p>
+          <div class="home-cta-wrap${anim}" ${step(2)}>
+            ${queue.length
+              ? `<button class="home-go" data-start-study>
+                  <span class="hg-ic" aria-hidden="true">${icon('play', 15)}</span>
+                  <span>开始酿词 · 本组 ${queue.length} 词</span>
+                </button>`
+              : `<button class="home-go" data-book>
+                  <span class="hg-ic" aria-hidden="true">${icon('refresh', 15)}</span>
+                  <span>今日新词已完成 · 换本词书</span>
+                </button>`}
           </div>
 
-          ${queue.length
-            ? `<button class="ready-go${anim}" ${step(5)} data-start-study>${icon('play', 15)} 开始背单词</button>
-               <button class="ready-book${anim}" ${step(6)} data-book>换一本词书</button>`
-            : `<button class="ready-go${anim}" ${step(5)} data-book>${icon('refresh', 15)} 换一本词书</button>
-               <button class="ready-book${anim}" ${step(6)} data-review>去复习 ${due ? `(${due})` : ''}</button>`}
+          <div class="home-portals${anim}" ${step(3)}>
+            <button class="hp-card" data-go-challenge>
+              <span class="hp-ic is-emerald">${icon('compass', 18)}</span>
+              <span class="hp-txt">
+                <b>闯关地形图</b>
+                <span>${challenge.total} ★ · ✦ ${challenge.coins}</span>
+              </span>
+              <span class="hp-arr">${icon('chevronRight', 14)}</span>
+            </button>
+            <button class="hp-card" data-review>
+              <span class="hp-ic is-amber">${icon('refresh', 17)}</span>
+              <span class="hp-txt">
+                <b>艾宾浩斯复习</b>
+                <span>${due ? `${due} 词待巩固` : '今日已清零'}</span>
+              </span>
+              <span class="hp-arr">${icon('chevronRight', 14)}</span>
+            </button>
+          </div>
+
+          <div class="home-rule${anim}" ${step(4)}>
+            ${recall === 'choose' ? icon('bulb', 14) : icon('timer', 14)}
+            <p>${recall === 'choose'
+              ? '当前为选择模式：逐张点「认识 / 模糊 / 不认识」计入曲线'
+              : '点「开始酿词」才计时：划得快记「认识」，停得久记「不认识」'}</p>
+          </div>
         </div>
       </div>`;
   }
@@ -681,19 +946,18 @@ export function createStudyView({ onBookChange, onGoReview } = {}) {
   function headerHTML() {
     /* 顶部不再显示词书栏（书名 / 今日目标）：开始页已有这些信息，
        学习时把纵向空间留给词卡本身。进度条保留，作为本轮进度指示。 */
-    return `<div class="study-top"><div class="progress-line"><i></i></div>${searchButtonHTML()}</div>`;
+    return `<div class="study-top"><div class="progress-line"><i></i></div>${themeButtonHTML()}${searchButtonHTML()}</div>`;
   }
 
   function deckHTML() {
-    return `
-      <div class="deck" id="deck"></div>
-      <div class="deck-tip" id="deck-tip">停留即记录 · 快速划过记“认识”，读得越久越可能“不认识”</div>`;
+    return `<div class="deck" id="deck"></div>`;
   }
 
   function render() {
     deck?.destroy();
     deck = null;
     renderedBookId = store.getState().settings.bookId;
+    renderedRecallMode = store.recallMode();
     if (!started) {
       el.innerHTML = readyHTML();
       bindStatic();
@@ -721,23 +985,21 @@ export function createStudyView({ onBookChange, onGoReview } = {}) {
       onProgress(idx, total) {
         const bar = el.querySelector('.progress-line i');
         if (bar) bar.style.width = `${((Math.min(idx + 1, total)) / total) * 100}%`;
-        if (idx > 0) el.querySelector('#deck-tip')?.classList.add('off');
       },
       onMore: () => {
         started = false;
         render();
       },
-      onGoReview: () => onGoReview?.(),
-      onFinish() {
-        el.querySelector('#deck-tip')?.classList.add('off');
-      }
+      onGoReview: () => onGoReview?.()
     });
   }
 
   function bindStatic() {
     el.querySelectorAll('[data-book]').forEach((b) => b.addEventListener('click', openBookSheet));
-    el.querySelector('[data-review]')?.addEventListener('click', () => onGoReview?.());
+    el.querySelectorAll('[data-review]').forEach((b) => b.addEventListener('click', () => onGoReview?.()));
+    el.querySelectorAll('[data-go-challenge]').forEach((b) => b.addEventListener('click', () => onGoChallenge?.()));
     el.querySelector('[data-start-study]')?.addEventListener('click', startSession);
+    el.querySelector('[data-replay-intro]')?.addEventListener('click', () => playWordHiveIntro({ force: true }));
     bindSearchButton(el);
   }
 
@@ -774,6 +1036,11 @@ export function createStudyView({ onBookChange, onGoReview } = {}) {
   function refresh() {
     // 在别的 tab 换了词书：这一组已经不属于当前词书，直接重来
     if (renderedBookId !== store.getState().settings.bookId) {
+      render();
+      return;
+    }
+    // 在「我的」切了背词模式：判定规则变了，当前这一组必须按新模式重挂
+    if (renderedRecallMode !== store.recallMode()) {
       render();
       return;
     }
@@ -821,7 +1088,7 @@ export function openDeckPage({ title, subtitle, words, mode = 'review', onDone, 
   const wrap = h(`<div class="deck-page">
     <div class="deck-page-head">
       <span class="tiny muted" id="dp-count">1 / ${words.length}</span>
-      <span class="tiny" id="dp-mode">${mode === 'review' ? '按到期顺序 · 停留判定' : '收藏队列 · 停留判定'}</span>
+      <span class="tiny" id="dp-mode"></span>
     </div>
     <div class="deck" id="dp-deck"></div>
   </div>`);

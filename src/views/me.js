@@ -7,6 +7,7 @@ import { hasLLM, lookupEntry } from '../core/ai.js';
 import { speechSupported } from '../core/speech.js';
 import { sensHint } from '../core/sens.js';
 import { searchButtonHTML, bindSearchButton } from './search.js';
+import { themeButtonHTML, setDarkMode, applyTheme } from '../core/theme.js';
 
 export function createMeView({ onGoReview, onNotifyChange } = {}) {
   const el = h('<div class="screen"></div>');
@@ -18,6 +19,8 @@ export function createMeView({ onGoReview, onNotifyChange } = {}) {
     const st = store.getState();
     const s = st.settings;
     const cur = ['green', 'blue', 'gray'].includes(s.palette) ? s.palette : 'green';
+    /* 背词模式：上下刷词（停留时长自动判定）/ 选择模式（必须点三档，不看时间） */
+    const recall = store.recallMode();
     const stats = store.stats();
     const book = store.currentBook();
     const progress = store.bookProgress();
@@ -35,6 +38,7 @@ export function createMeView({ onGoReview, onNotifyChange } = {}) {
       <div class="page-head">
         <div><h1>我的</h1><p class="sub">${st.demo ? '示例数据 · 可随时清空' : '所有数据保存在本机'}</p></div>
         <div class="row" style="gap:6px">
+          ${themeButtonHTML()}
           ${searchButtonHTML()}
           <button class="icon-btn" data-export aria-label="导出">${icon('download', 18)}</button>
         </div>
@@ -59,6 +63,34 @@ export function createMeView({ onGoReview, onNotifyChange } = {}) {
         </div>
       </section>
 
+      <div class="section-title">外观与主题</div>
+      <div class="card" style="padding:4px 16px">
+        <div class="setting col">
+          <div class="lbl">
+            <b>日间 / 夜间模式</b>
+            <span>${s.dark ? '当前为夜间深色模式，低眩光更护眼' : '当前为日间清透纸感模式，顶部太阳/月亮图标也可随时一键切换'}</span>
+          </div>
+          <div class="segmented" role="radiogroup" aria-label="外观模式" style="margin:10px 0 2px">
+            <button class="${!s.dark ? 'on' : ''}" data-theme-mode="light" role="radio" aria-checked="${!s.dark}">${icon('sun', 14)} 日间</button>
+            <button class="${s.dark ? 'on' : ''}" data-theme-mode="dark" role="radio" aria-checked="${!!s.dark}">${icon('moon', 14)} 夜间</button>
+          </div>
+        </div>
+        <div class="setting palette-setting">
+          <div class="lbl"><b>颜色系统</b><span>绿 / 蓝 / 灰，随你喜欢</span></div>
+          <div class="palette-row" role="radiogroup" aria-label="颜色系统">
+            <button class="palette-opt${cur === 'green' ? ' on' : ''}" data-palette-opt="green" role="radio" aria-checked="${cur === 'green'}">
+              <i style="background:#1E8A5F"></i><span>绿</span>
+            </button>
+            <button class="palette-opt${cur === 'blue' ? ' on' : ''}" data-palette-opt="blue" role="radio" aria-checked="${cur === 'blue'}">
+              <i style="background:#23689E"></i><span>蓝</span>
+            </button>
+            <button class="palette-opt${cur === 'gray' ? ' on' : ''}" data-palette-opt="gray" role="radio" aria-checked="${cur === 'gray'}">
+              <i style="background:#4A5551"></i><span>灰</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
       <div class="section-title">当前词书</div>
       <button class="book-card on" data-book>
         <span class="cover" style="background:${book.color}">${esc(book.short)}</span>
@@ -72,6 +104,16 @@ export function createMeView({ onGoReview, onNotifyChange } = {}) {
 
       <div class="section-title">学习设置</div>
       <div class="card" style="padding:4px 16px">
+        <div class="setting col">
+          <div class="lbl">
+            <b>背词模式</b>
+            <span>${recall === 'choose' ? '选择模式：必须点三档，不看时间' : '上下刷词：按停留时长自动判定'}</span>
+          </div>
+          <div class="segmented" role="radiogroup" aria-label="背词模式" style="margin:10px 0 2px">
+            <button class="${recall === 'swipe' ? 'on' : ''}" data-recall="swipe" role="radio" aria-checked="${recall === 'swipe'}">上下刷词</button>
+            <button class="${recall === 'choose' ? 'on' : ''}" data-recall="choose" role="radio" aria-checked="${recall === 'choose'}">选择模式</button>
+          </div>
+        </div>
         <div class="setting">
           <div class="lbl"><b>弹性计划</b><span>不设每日配额，随时开始、随时停下</span></div>
           <button class="switch ${s.flexible ? 'on' : ''}" data-switch="flexible" aria-label="弹性计划"></button>
@@ -89,7 +131,7 @@ export function createMeView({ onGoReview, onNotifyChange } = {}) {
           ${notifOn ? '<span class="chip accent">已开启</span>' : notifPerm === 'unsupported' ? '<span class="chip">不支持</span>' : notifPerm === 'denied' ? '<span class="chip">已被拒绝，请在系统设置中开启</span>' : `<button class="chip-btn" data-notify>开启通知</button>`}
         </div>
         <div class="setting">
-          <div class="lbl"><b>仅在有到期词时提醒</b><span>开启后，没有待复习词的日子不会提醒；若期间有新词到期且未打开应用，不会收到通知</span></div>
+          <div class="lbl" title="开启后，没有待复习词的日子不会提醒；若期间有新词到期且未打开应用，不会收到通知"><b>仅在有到期词时提醒</b><span>没有待复习词的日子不提醒</span></div>
           <button class="switch ${s.notifyOnlyDue ? 'on' : ''}" data-switch="notifyOnlyDue" aria-label="仅在有到期词时提醒"></button>
         </div>
         <div class="setting">
@@ -117,6 +159,12 @@ export function createMeView({ onGoReview, onNotifyChange } = {}) {
           </select>
         </div>
         <div class="setting">
+          <div class="lbl"><b>每日复习上限</b><span>弱的词优先排；「不限」= 到期多少复习多少</span></div>
+          <select data-review-max style="width:90px;padding:7px 8px;border-radius:9px;border:1px solid var(--line-strong);background:var(--surface);font-size:12.5px">
+            ${[0, 30, 60, 100, 200].map((n) => `<option value="${n}" ${Number(s.reviewDailyMax ?? 60) === n ? 'selected' : ''}>${n || '不限'}</option>`).join('')}
+          </select>
+        </div>
+        <div class="setting">
           <div class="lbl"><b>停留判定</b><span>${sensHint(s.sensitivity)}</span></div>
           <select data-sens style="width:90px;padding:7px 8px;border-radius:9px;border:1px solid var(--line-strong);background:var(--surface);font-size:12.5px">
             <option value="loose" ${s.sensitivity === 'loose' ? 'selected' : ''}>宽松</option>
@@ -129,32 +177,8 @@ export function createMeView({ onGoReview, onNotifyChange } = {}) {
           <button class="switch ${s.showDwell ? 'on' : ''}" data-switch="showDwell" aria-label="显示停留计时"></button>
         </div>
         <div class="setting">
-          <div class="lbl"><b>闯关每关题数</b><span>一关几道题；与闯关页内的设置同步</span></div>
-          <select data-challenge-qcount style="width:90px;padding:7px 8px;border-radius:9px;border:1px solid var(--line-strong);background:var(--surface);font-size:12.5px">
-            ${store.CHALLENGE_QCOUNTS.map((n) => `<option value="${n}" ${chSet.qCount === n ? 'selected' : ''}>${n} 题</option>`).join('')}
-          </select>
-        </div>
-        <div class="setting">
-          <div class="lbl"><b>闯关音效</b><span>答对 / 答错提示音；与「换词自动朗读」互相独立</span></div>
+          <div class="lbl"><b>闯关音效</b><span>答对 / 答错提示音；每关固定 20 题，在闯关页切换模式</span></div>
           <button class="switch ${chSet.sound ? 'on' : ''}" data-challenge-sound aria-label="闯关音效"></button>
-        </div>
-        <div class="setting">
-          <div class="lbl"><b>深色模式</b><span>夜间背词更护眼</span></div>
-          <button class="switch ${s.dark ? 'on' : ''}" data-switch="dark" aria-label="深色模式"></button>
-        </div>
-        <div class="setting palette-setting">
-          <div class="lbl"><b>颜色系统</b><span>绿 / 蓝 / 灰，随你喜欢</span></div>
-          <div class="palette-row" role="radiogroup" aria-label="颜色系统">
-            <button class="palette-opt${cur === 'green' ? ' on' : ''}" data-palette-opt="green" role="radio" aria-checked="${cur === 'green'}">
-              <i style="background:#1E8A5F"></i><span>绿</span>
-            </button>
-            <button class="palette-opt${cur === 'blue' ? ' on' : ''}" data-palette-opt="blue" role="radio" aria-checked="${cur === 'blue'}">
-              <i style="background:#23689E"></i><span>蓝</span>
-            </button>
-            <button class="palette-opt${cur === 'gray' ? ' on' : ''}" data-palette-opt="gray" role="radio" aria-checked="${cur === 'gray'}">
-              <i style="background:#4A5551"></i><span>灰</span>
-            </button>
-          </div>
         </div>
         <div class="setting">
           <div class="lbl"><b>换词自动朗读</b><span>${speechSupported() ? '依次朗读单词和例句，不计入判定' : '当前浏览器不支持发音'}</span></div>
@@ -188,7 +212,7 @@ export function createMeView({ onGoReview, onNotifyChange } = {}) {
       <div class="section-title">大模型（可选）</div>
       <div class="card" style="padding:16px">
         <p class="tiny" style="margin:0 0 12px;color:var(--muted);line-height:1.65">
-          填入任意 OpenAI 兼容接口即可让 AI 生成更自然的文章。密钥只存在本机浏览器，不会上传。
+          密钥只存在本机，不会上传。
           ${hasLLM(s) ? '<span class="chip accent" style="margin-left:4px">已配置</span>' : '<span class="chip" style="margin-left:4px">未配置 · 使用本地引擎</span>'}
         </p>
         <div class="field">
@@ -232,29 +256,10 @@ export function createMeView({ onGoReview, onNotifyChange } = {}) {
       <div class="section-title">关于</div>
       <div class="card" style="padding:16px">
         <div class="row between" style="align-items:baseline">
-          <b style="font-size:16px;letter-spacing:0.2px">WordHive</b>
-          <span class="tiny muted">v1.6.0</span>
+          <b style="font-size:16px;letter-spacing:0.2px">WordHive · Gemini Edition</b>
+          <span class="tiny muted">v2.0</span>
         </div>
         <p class="small" style="margin:6px 0 10px;line-height:1.7">把单词酿成记忆。</p>
-        <p class="tiny muted" style="margin:0;line-height:1.75">
-          hive 是蜂巢。零散的单词像花蜜，一次背完往往留不住；靠一次次回访、每次只取一点，
-          才慢慢酿成长期记忆。这个应用就按这个节奏，安排你和单词的每一次碰面。
-        </p>
-      </div>
-
-      <div class="card" style="padding:4px 16px">
-        <div class="setting">
-          <div class="lbl"><b>停留即判定</b><span style="font-size:12px;line-height:1.6">在一个词上停留多久，就自动记为认识、模糊或不认识，不用手点。</span></div>
-        </div>
-        <div class="setting">
-          <div class="lbl"><b>间隔复习（FSRS 风格：稳定性 / 难度 / 可提取性）</b><span style="font-size:12px;line-height:1.6">按遗忘曲线安排回访，第二天的复习比第二十天重要得多。</span></div>
-        </div>
-        <div class="setting">
-          <div class="lbl"><b>语境素材</b><span style="font-size:12px;line-height:1.6">真题阅读、听力与长难句，按考研一、考研二、六级分类。</span></div>
-        </div>
-        <div class="setting">
-          <div class="lbl"><b>词条详解</b><span style="font-size:12px;line-height:1.6">联想、词根词缀、派生、正反义与短语，左右滑动查看。</span></div>
-        </div>
       </div>
 
       <div class="card" style="padding:16px">
@@ -263,21 +268,39 @@ export function createMeView({ onGoReview, onNotifyChange } = {}) {
           词库释义参考 ECDICT（MIT License）及公开考研词汇资料整理；真题阅读、听力与长难句据公开真题语境改写，用于教学演示。发音由系统语音合成提供，不同设备音色会有差异。
         </p>
       </div>
-      <p class="tiny center" style="color:var(--muted);margin:20px 0 0">数据保存在本机 · 换设备请先导出备份</p>
     </div>`;
 
     bind();
   }
 
   function bind() {
+    el.querySelectorAll('[data-theme-mode]').forEach((btn) =>
+      btn.addEventListener('click', () => {
+        const dark = btn.dataset.themeMode === 'dark';
+        setDarkMode(dark);
+        render();
+      })
+    );
     el.querySelectorAll('[data-palette-opt]').forEach((btn) =>
       btn.addEventListener('click', () => {
         const p = btn.dataset.paletteOpt;
         if (!['green', 'blue', 'gray'].includes(p) || p === store.getState().settings.palette) return;
         store.setSetting('palette', p);
-        document.documentElement.dataset.palette = p;
+        applyTheme();
         render();
         toast(p === 'green' ? '已切换到绿色系' : p === 'blue' ? '已切换到蓝色系' : '已切换到灰色系');
+      })
+    );
+    /* 背词模式：写 settings.recallMode，学习 / 复习 / 收藏队列共用这一份设置 */
+    el.querySelectorAll('[data-recall]').forEach((btn) =>
+      btn.addEventListener('click', () => {
+        const next = btn.dataset.recall === 'choose' ? 'choose' : 'swipe';
+        if (next === store.recallMode()) return;
+        store.setRecallMode(next);
+        render();
+        toast(next === 'choose'
+          ? '已切换「选择模式」：必须点三档才进下一张'
+          : '已切换「上下刷词」：按停留时长自动判定');
       })
     );
     el.querySelectorAll('[data-switch]').forEach((btn) =>
@@ -296,12 +319,8 @@ export function createMeView({ onGoReview, onNotifyChange } = {}) {
       toast(`每日新词设为 ${v}`);
       render();
     });
-    /* 闯关设置：写的是同一份 settings.challenge，闯关页读到的立刻就是新值 */
-    el.querySelector('[data-challenge-qcount]')?.addEventListener('change', (e) => {
-      const n = store.setChallengeSetting('qCount', Number(e.target.value));
-      toast(`闯关每关题数设为 ${n} 题`);
-      render();
-    });
+    /* 闯关设置：写的是同一份 settings.challenge，闯关页读到的立刻就是新值。
+       每关题数固定 20，不再提供档位选择（换档 UI 已删除）。 */
     el.querySelector('[data-challenge-sound]')?.addEventListener('click', () => {
       const next = !store.challengeSettings().sound;
       store.setChallengeSetting('sound', next);
@@ -346,6 +365,12 @@ export function createMeView({ onGoReview, onNotifyChange } = {}) {
       store.setSetting('notifyTone', e.target.value);
       onNotifyChange?.();
       toast('提醒语气已更新');
+    });
+    el.querySelector('[data-review-max]')?.addEventListener('change', (e) => {
+      const v = Math.max(0, Math.round(Number(e.target.value) || 0));
+      store.setSetting('reviewDailyMax', v);
+      toast(v ? `每日复习上限设为 ${v}` : '每日复习不限量');
+      render();
     });
     el.querySelector('[data-target]')?.addEventListener('change', (e) => {
       store.setSetting('targetRetention', Number(e.target.value));

@@ -6,10 +6,17 @@
  *     `src/core/store.js` 与 `src/views/challenge.js` 里，且只按 id / 表字段读取。
  *   - 新增一只精灵 = 往 `SPIRITS` 末尾追加一项；扭蛋池、图鉴、出战选择会自动包含，
  *     不需要改任何逻辑代码。
- *   - 所有 `art` 都是内联 SVG 字符串（零依赖、无图片资源），颜色取 CSS 变量，
- *     因此浅色 / 深色 / 蓝主题 / 灰主题下都能自适应；不写死十六进制颜色。
+ *   - 所有 `art` 都是可直接 innerHTML 的字符串（原创 12 只走内联 SVG / 位图兜底，
+ *     图鉴 809 只走 `<img>`），颜色取 CSS 变量，因此浅色 / 深色 / 蓝主题 / 灰主题下
+ *     都能自适应；不写死十六进制颜色。
  *   - `id` 稳定不可变：存档里按 id 引用，改名可以，改 id 会丢用户进度。
  */
+
+import { SPIRIT_ART } from './art/spirits.js';
+import { POKEDEX } from './pokedex.js';
+
+/** 图鉴属性筛选表（18 个属性，按图鉴出现顺序）；视图只按表字段生成筛选条 */
+export { POKEDEX_TYPES } from './pokedex.js';
 
 /* ============================================================
    稀有度
@@ -47,10 +54,12 @@ export const DUST_COST = { common: 15, rare: 40, epic: 90 };
  *   flipBonus        幸运翻牌得到的星币 +n
  *   none             纯陪伴
  */
-export const SPIRITS = [
+const SPIRITS_BASE = [
   {
     id: 'sprout',
     name: '词芽',
+    type: 'grass',
+    typeZh: '草',
     rarity: 'common',
     desc: '每日首通额外 +1 ✦',
     perk: { type: 'firstClearBonus', value: 1 },
@@ -63,6 +72,8 @@ export const SPIRITS = [
   {
     id: 'dewdrop',
     name: '露珠',
+    type: 'water',
+    typeZh: '水',
     rarity: 'common',
     desc: '安静地陪着你背词',
     perk: { type: 'none', value: 0 },
@@ -75,6 +86,8 @@ export const SPIRITS = [
   {
     id: 'pebble',
     name: '石灵',
+    type: 'rock',
+    typeZh: '岩石',
     rarity: 'common',
     desc: '把该记的词都稳稳压住',
     perk: { type: 'none', value: 0 },
@@ -87,6 +100,8 @@ export const SPIRITS = [
   {
     id: 'sparkle',
     name: '微光',
+    type: 'electric',
+    typeZh: '电',
     rarity: 'common',
     desc: '拿到 3 星时额外 +1 ✦',
     perk: { type: 'starBonus', value: 1 },
@@ -99,6 +114,8 @@ export const SPIRITS = [
   {
     id: 'leaf',
     name: '叶灵',
+    type: 'grass',
+    typeZh: '草',
     rarity: 'common',
     desc: '每天来都会掉一片叶子',
     perk: { type: 'none', value: 0 },
@@ -110,6 +127,8 @@ export const SPIRITS = [
   {
     id: 'owl',
     name: '猫头鹰',
+    type: 'flying',
+    typeZh: '飞行',
     rarity: 'rare',
     desc: '道具价格 -2 ✦',
     perk: { type: 'toolDiscount', value: 2 },
@@ -124,6 +143,8 @@ export const SPIRITS = [
   {
     id: 'dragon',
     name: '拼读龙',
+    type: 'dragon',
+    typeZh: '龙',
     rarity: 'rare',
     desc: '自动发音语速更慢更清楚',
     perk: { type: 'slowSpeak', value: 1 },
@@ -137,6 +158,8 @@ export const SPIRITS = [
   {
     id: 'fox',
     name: '灵狐',
+    type: 'dark',
+    typeZh: '恶',
     rarity: 'rare',
     desc: '翻牌得到的星币 +1',
     perk: { type: 'flipBonus', value: 1 },
@@ -150,6 +173,8 @@ export const SPIRITS = [
   {
     id: 'deer',
     name: '鹿鸣',
+    type: 'normal',
+    typeZh: '一般',
     rarity: 'rare',
     desc: '每日首通额外 +1 ✦',
     perk: { type: 'firstClearBonus', value: 1 },
@@ -163,6 +188,8 @@ export const SPIRITS = [
   {
     id: 'whale',
     name: '鲸歌',
+    type: 'water',
+    typeZh: '水',
     rarity: 'epic',
     desc: '每日首通额外 +2 ✦',
     perk: { type: 'firstClearBonus', value: 2 },
@@ -176,6 +203,8 @@ export const SPIRITS = [
   {
     id: 'phoenix',
     name: '火羽',
+    type: 'fire',
+    typeZh: '火',
     rarity: 'epic',
     desc: '拿到 3 星时额外 +2 ✦',
     perk: { type: 'starBonus', value: 2 },
@@ -188,6 +217,8 @@ export const SPIRITS = [
   {
     id: 'galaxy',
     name: '星屑',
+    type: 'psychic',
+    typeZh: '超能',
     rarity: 'epic',
     desc: '翻牌得到的星币 +2',
     perk: { type: 'flipBonus', value: 2 },
@@ -199,6 +230,19 @@ export const SPIRITS = [
   }
 ];
 
+/**
+ * 全部可收集精灵：12 只原创（有专属技能 + 内联 SVG / 位图）+ 809 只外部图鉴。
+ *
+ * 原创 12 只是初始 / 特殊精灵，必须排在最前（图鉴「全部」第一页就能看到它们）。
+ * 它们的 art 取自 `art/spirits.js` 的位图；未命中时保留表内的老 SVG 兜底，
+ * 不会让图鉴出现空白。图鉴 id 与这 12 个不冲突（已逐一核对），因此
+ * `spiritById()` 的 find 不会误命中。合并只在模块加载时做一次，之后所有页面共用同一份数组引用。
+ */
+export const SPIRITS = [
+  ...SPIRITS_BASE.map((s) => ({ ...s, art: SPIRIT_ART[s.id] || s.art })),
+  ...POKEDEX
+];
+
 /* ============================================================
    藤蔓皮肤（关卡地图中间那条「藤蔓」的外观）
    price 为 0 表示默认拥有；其余需用星币购买后永久持有
@@ -207,39 +251,79 @@ export const SPIRITS = [
 export const VINES = [
   {
     id: 'default',
-    name: '默认',
+    name: '翡翠山径',
     price: 0,
-    desc: '跟随主题色的素藤',
+    desc: '随主题色自适应的经典轨迹',
     colors: { stroke: 'var(--accent-soft)', bead: 'var(--accent)' },
     art:
-      '<svg viewBox="0 0 48 48" fill="none" stroke="var(--accent-2)" stroke-width="2" stroke-linecap="round"><path d="M24 6c-8 8 8 14 0 22s8 14 0 20"/></svg>'
+      '<svg viewBox="0 0 48 48" fill="none" stroke="var(--accent)" stroke-width="2.4" stroke-linecap="round"><path d="M12 40C14 28 34 26 36 8"/></svg>'
   },
   {
     id: 'ocean',
-    name: '海洋',
+    name: '冰川峡湾',
     price: 20,
-    desc: '冷调的深海藤',
-    colors: { stroke: 'rgba(46, 143, 168, .22)', bead: 'var(--sky)' },
+    desc: '清冽冰湖青色光轨',
+    colors: { stroke: 'rgba(42, 140, 181, .22)', bead: '#2A8CB5' },
     art:
-      '<svg viewBox="0 0 48 48" fill="none" stroke="var(--sky)" stroke-width="2" stroke-linecap="round"><path d="M16 8c8 6-4 12 4 18s-4 12 4 18"/><path d="M32 12c-6 4 2 8-2 12"/></svg>'
+      '<svg viewBox="0 0 48 48" fill="none" stroke="#2A8CB5" stroke-width="2.4" stroke-linecap="round"><path d="M12 40C14 28 34 26 36 8"/></svg>'
   },
   {
     id: 'galaxy',
-    name: '星河',
+    name: '紫微星轨',
     price: 40,
-    desc: '带点点星光的藤',
-    colors: { stroke: 'rgba(35, 104, 158, .22)', bead: 'var(--accent)' },
+    desc: '暮紫星云流光山径',
+    colors: { stroke: 'rgba(130, 100, 220, .24)', bead: '#8264DC' },
     art:
-      '<svg viewBox="0 0 48 48" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round"><path d="M24 6c-9 9 9 15 0 23s9 15 0 21"/><circle cx="17" cy="14" r="1.6" fill="var(--accent)"/><circle cx="31" cy="27" r="1.6" fill="var(--accent)"/></svg>'
+      '<svg viewBox="0 0 48 48" fill="none" stroke="#8264DC" stroke-width="2.4" stroke-linecap="round"><path d="M12 40C14 28 34 26 36 8"/></svg>'
+  },
+  {
+    id: 'amber_gold',
+    name: '鎏金御道',
+    price: 50,
+    badge: 'NEW',
+    desc: '博物馆暖琥珀鎏金光轨',
+    colors: { stroke: 'rgba(212, 144, 34, .24)', bead: '#D49022' },
+    art:
+      '<svg viewBox="0 0 48 48" fill="none" stroke="#D49022" stroke-width="2.4" stroke-linecap="round"><path d="M12 40C14 28 34 26 36 8"/></svg>'
   },
   {
     id: 'sakura',
-    name: '樱花',
+    name: '绯樱花径',
     price: 60,
-    desc: '花瓣随路径落下的藤',
-    colors: { stroke: 'var(--rose-soft)', bead: 'var(--rose)' },
+    desc: '珊瑚樱粉落英轨迹',
+    colors: { stroke: 'rgba(216, 99, 126, .22)', bead: '#D8637E' },
     art:
-      '<svg viewBox="0 0 48 48" fill="none" stroke="var(--rose)" stroke-width="2" stroke-linecap="round"><path d="M24 6c-8 9 8 15 0 23s8 15 0 21"/><circle cx="32" cy="16" r="2.4"/><circle cx="15" cy="30" r="2.4"/></svg>'
+      '<svg viewBox="0 0 48 48" fill="none" stroke="#D8637E" stroke-width="2.4" stroke-linecap="round"><path d="M12 40C14 28 34 26 36 8"/></svg>'
+  },
+  {
+    id: 'mint_neon',
+    name: '极光青碧',
+    price: 65,
+    badge: 'NEW',
+    desc: '高饱和翡翠极光轨迹',
+    colors: { stroke: 'rgba(16, 185, 129, .24)', bead: '#10B981' },
+    art:
+      '<svg viewBox="0 0 48 48" fill="none" stroke="#10B981" stroke-width="2.4" stroke-linecap="round"><path d="M12 40C14 28 34 26 36 8"/></svg>'
+  },
+  {
+    id: 'obsidian_ink',
+    name: '瑞士墨线',
+    price: 75,
+    badge: 'NEW',
+    desc: '极简建筑高对比墨黑 / 象牙轨',
+    colors: { stroke: 'var(--line-strong)', bead: 'var(--ink)' },
+    art:
+      '<svg viewBox="0 0 48 48" fill="none" stroke="var(--ink)" stroke-width="2.4" stroke-linecap="round"><path d="M12 40C14 28 34 26 36 8"/></svg>'
+  },
+  {
+    id: 'sunset_coral',
+    name: '日落熔金',
+    price: 85,
+    badge: 'NEW',
+    desc: '暮霞赤金探险轨迹',
+    colors: { stroke: 'rgba(223, 100, 62, .24)', bead: '#DF643E' },
+    art:
+      '<svg viewBox="0 0 48 48" fill="none" stroke="#DF643E" stroke-width="2.4" stroke-linecap="round"><path d="M12 40C14 28 34 26 36 8"/></svg>'
   }
 ];
 
@@ -251,9 +335,9 @@ export const VINES = [
 export const SFX_PACKS = [
   {
     id: 'default',
-    name: '默认',
+    name: '清风双音',
     price: 0,
-    desc: '柔和双音',
+    desc: '柔和克制的正弦双音',
     wave: 'sine',
     correct: [1, 1.335],
     wrong: [1, 0.667],
@@ -261,9 +345,9 @@ export const SFX_PACKS = [
   },
   {
     id: 'piano',
-    name: '钢琴',
+    name: '大调钢琴',
     price: 15,
-    desc: '干净的三度音',
+    desc: '干净温暖的三度分解和弦',
     wave: 'triangle',
     correct: [1, 1.26, 1.5],
     wrong: [1, 0.75],
@@ -271,9 +355,9 @@ export const SFX_PACKS = [
   },
   {
     id: 'xylophone',
-    name: '木琴',
+    name: '清脆木琴',
     price: 15,
-    desc: '清脆短促',
+    desc: '轻盈短促的木质敲击',
     wave: 'square',
     correct: [1.5, 2],
     wrong: [1.2, 0.9],
@@ -281,24 +365,60 @@ export const SFX_PACKS = [
   },
   {
     id: 'cute',
-    name: '萌声',
+    name: '元气气泡',
     price: 15,
-    desc: '高音小气泡',
+    desc: '轻快跃动的高音小气泡',
     wave: 'sine',
     correct: [1.8, 2.4],
     wrong: [1.2, 0.8],
     duration: 0.07
+  },
+  {
+    id: 'kalimba',
+    name: '拇指琴',
+    price: 25,
+    badge: 'NEW',
+    desc: '空灵温润的五声泛音',
+    wave: 'triangle',
+    correct: [1, 1.125, 1.5],
+    wrong: [1, 0.75],
+    duration: 0.13
+  },
+  {
+    id: 'chime',
+    name: '京都风铃',
+    price: 30,
+    badge: 'NEW',
+    desc: '清透晶莹的高频风铃和弦',
+    wave: 'sine',
+    correct: [1.5, 1.875, 2.25],
+    wrong: [1.1, 0.85],
+    duration: 0.14
+  },
+  {
+    id: 'arcade',
+    name: '复古街机',
+    price: 35,
+    badge: 'NEW',
+    desc: '8-bit 轻快上行通关琶音',
+    wave: 'square',
+    correct: [1, 1.25, 1.5, 2],
+    wrong: [0.9, 0.7],
+    duration: 0.055
   }
 ];
 
 /* ============================================================
-   星星掉落特效（纯外观）
+   星星掉落特效（结算页实时生效）
    ============================================================ */
 
 export const STAR_FX = [
-  { id: 'default', name: '默认', price: 0, desc: '静态实星', anim: 'none' },
-  { id: 'gold', name: '金色', price: 25, desc: '点亮时带琥珀微光', anim: 'gold' },
-  { id: 'rainbow', name: '彩虹', price: 25, desc: '点亮时逐颗染色', anim: 'rainbow' }
+  { id: 'default', name: '经典实星', price: 0, desc: '温润克制的默认星徽', anim: 'none' },
+  { id: 'gold', name: '鎏金耀斑', price: 25, desc: '点亮时迸发暖琥珀辉光', anim: 'gold' },
+  { id: 'rainbow', name: '棱镜虹光', price: 25, desc: '三星逐颗流转多彩霓虹', anim: 'rainbow' },
+  { id: 'aurora', name: '极光脉冲', price: 35, badge: 'NEW', desc: '翡翠与天青极光呼吸光晕', anim: 'aurora' },
+  { id: 'sakura_fx', name: '落樱星芒', price: 45, badge: 'NEW', desc: '绯樱微光轻旋绽放', anim: 'sakura_fx' },
+  { id: 'supernova', name: '超新星环', price: 60, badge: 'NEW', desc: '高能星环脉冲 + 鎏金连闪', anim: 'supernova' }
 ];
 
 /* ============================================================
@@ -306,9 +426,9 @@ export const STAR_FX = [
    ============================================================ */
 
 export const TOOLS = [
-  { id: 'fifty', name: '五五开', price: 8, desc: '去掉两个错误选项', limit: 1 },
-  { id: 'initial', name: '首字母提示', price: 5, desc: '显示答案单词的首字母', limit: 2 },
-  { id: 'reroll', name: '重掷', price: 6, desc: '换一道同难度题', limit: 2 }
+  { id: 'fifty', name: '五五开', tag: '排除干扰', price: 8, desc: '直接划掉两个错误选项', limit: 1 },
+  { id: 'initial', name: '首字母提示', tag: '拼写线索', price: 5, desc: '揭示答案单词首字母与词长', limit: 2 },
+  { id: 'reroll', name: '临场换题', tag: '重抽新词', price: 6, desc: '更换一道同关卡难度新题', limit: 2 }
 ];
 
 /* ============================================================

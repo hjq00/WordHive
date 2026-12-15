@@ -1,10 +1,11 @@
 import { icon } from '../core/icons.js';
-import { esc, h, relTime, toast } from '../core/ui.js';
+import { esc, h, relTime, toast, emptyState, emptyNote } from '../core/ui.js';
 import * as store from '../core/store.js';
-import { relativeDue, stateLabel, retention } from '../core/srs.js';
+import { relativeDue, stateLabel, retention, memTierOf, MEM_TIERS } from '../core/srs.js';
 import { openDeckPage } from './study.js';
 import { openWordDetail } from './detail.js';
 import { searchButtonHTML, bindSearchButton } from './search.js';
+import { themeButtonHTML } from '../core/theme.js';
 import { createAIView } from './ai.js';
 
 /**
@@ -147,7 +148,7 @@ function heatmapHTML(days, todayKey) {
 
   // 30 天全 0：给一句克制的占位，不画一片空网格
   if (!activeDays) {
-    return '<p class="rv-empty-note">最近 30 天还没有学习记录，背一组词后这里会亮起来。</p>';
+    return emptyNote('最近 30 天还没有学习记录');
   }
 
   const firstDay = new Date(`${firstKey}T00:00:00`);
@@ -186,35 +187,22 @@ function heatmapHTML(days, todayKey) {
    ============================================================ */
 
 /**
- * 记忆持久度分 5 档（唯一定义，文案与配色都按这张表）。
+ * 记忆持久度分 5 档（唯一定义在 srs.js 的 MEM_TIERS）。
  *
- * 口径：`card.interval` 是「下次复习间隔（天）」，间隔越长说明调度器判断
- * 这个词记得越牢（FSRS 里对应更大的稳定度 S）。
- *
- * 区间为左闭右开：<1 / [1,7) / [7,21) / [21,60) / ≥60。
- * 即 interval = 7 落在「7–21 天」档，interval = 60 落在「≥60 天」档（末端档含 60）。
+ * 口径：按 FSRS 稳定度 `s`（天）分档，而不是 `interval`。
+ * interval 会被目标保持率整体拉伸，且 grade 0 时恒为 0 —— 所有失败词都会
+ * 挤进「<1 天」档，看不出「反复忘」和「刚学」的区别。s 才是记忆强度本身。
  */
-const DURA_TIERS = [
-  { id: 'd0', name: '<1 天', hint: '刚学，最容易忘' },
-  { id: 'd1', name: '1–7 天', hint: '短期记忆' },
-  { id: 'd2', name: '7–21 天', hint: '正在转入长期' },
-  { id: 'd3', name: '21–60 天', hint: '已进入长期' },
-  { id: 'd4', name: '≥60 天', hint: '长期记忆' }
-];
+const DURA_TIERS = MEM_TIERS;
 
 /**
- * 单个 interval（天）落在哪一档。
+ * 单个卡片落在哪一档。
  *
- * @param {number} interval 下次复习间隔（天）
+ * @param {object} card 复习卡
  * @returns {0|1|2|3|4} 档位下标（越大越牢）
  */
-function duraTier(interval) {
-  const d = Number(interval) || 0;
-  if (d < 1) return 0;
-  if (d < 7) return 1;
-  if (d < 21) return 2;
-  if (d < 60) return 3;
-  return 4;
+function duraTier(card) {
+  return memTierOf(card);
 }
 
 /**
@@ -234,7 +222,7 @@ function durabilityStats(cards) {
   let learned = 0;
   let expected = 0;
   Object.values(cards).forEach((c) => {
-    counts[duraTier(c.interval)] += 1;
+    counts[duraTier(c)] += 1;
     learned += 1;
     expected += retention(c);
   });
@@ -279,7 +267,7 @@ function durabilityHTML(stats, animate) {
   const { counts, learned, remember } = stats;
   // 一个词都没学过：给一句克制占位，不画空条
   if (!learned) {
-    return '<p class="rv-empty-note">还没有学过的词。背完第一组，这里会显示你记得多牢。</p>';
+    return emptyNote('还没有学过的词');
   }
 
   const pcts = spreadPct(counts, learned);
@@ -290,7 +278,7 @@ function durabilityHTML(stats, animate) {
   // 只有非 0 的档位才画段，0 宽段不占位也不加 title
   const segs = DURA_TIERS.map((t, i) =>
     counts[i]
-      ? `<i class="rv-dura-seg ${t.id}" style="--w:${pcts[i]}%" title="${esc(
+      ? `<i class="rv-dura-seg ${t.key}" style="--w:${pcts[i]}%" title="${esc(
           `${t.name} · ${counts[i]} 词 · ${pcts[i]}%（${t.hint}）`
         )}"></i>`
       : ''
@@ -299,7 +287,7 @@ function durabilityHTML(stats, animate) {
   // 图例保留全部 5 档（刻度顺序完整），0 词的档位压淡
   const rows = DURA_TIERS.map(
     (t, i) => `<li class="rv-dura-row${counts[i] ? '' : ' is-zero'}">
-          <i class="rv-dura-swatch ${t.id}" aria-hidden="true"></i>
+          <i class="rv-dura-swatch ${t.key}" aria-hidden="true"></i>
           <span class="rv-dura-name">${esc(t.name)}</span>
           <b class="rv-dura-count">${counts[i]} 词</b>
           <span class="rv-dura-pct">${pcts[i]}%</span>
@@ -450,12 +438,12 @@ function accuracyBars(list) {
   </div>`;
 }
 
-/** 最近 7 天趋势：双色堆叠柱（新学 accent / 复习 sky），今天那根加描边标记 */
+/** 最近 7 天趋势：双色堆叠柱（新学 / 复习走 --trend-new / --trend-review），今天那根加描边标记 */
 function trendBars(series) {
   const totals = series.map((s) => s.learn + s.review);
   const max = Math.max(1, ...totals);
   if (totals.every((n) => n === 0)) {
-    return `<p class="rv-empty-note">最近 7 天还没有学习记录，背一组词之后这里会出现节奏。</p>`;
+    return emptyNote('最近 7 天还没有学习记录');
   }
   const aria = `最近 7 天：${series
     .map((s) => `${weekName(s.label)}新学 ${s.learn} 复习 ${s.review}`)
@@ -484,7 +472,7 @@ function forecastBars(list) {
   const max = Math.max(1, ...list.map((d) => d.n));
   const total = list.reduce((sum, d) => sum + d.n, 0);
   if (!total) {
-    return `<p class="rv-empty-note">未来 7 天没有到期的词，可以放心往后推。</p>`;
+    return emptyNote('未来 7 天没有到期的词，可以放心往后推。');
   }
   const aria = `未来 7 天到期：${list
     .map((d) => `${d.day === 0 ? '今天' : `${d.day} 天后`} ${d.n} 词`)
@@ -501,11 +489,6 @@ function forecastBars(list) {
       })
       .join('')}
   </div>`;
-}
-
-/** shadcn 风格空状态 */
-function emptyState(iconName, title, desc) {
-  return `<div class="ui-empty">${icon(iconName, 30)}<b>${esc(title)}</b><p>${esc(desc)}</p></div>`;
 }
 
 /**
@@ -572,7 +555,8 @@ export function createReviewView({ onGoStudy, initialSub } = {}) {
       <div class="rv-top">
         <div class="rv-head">
           <h1>复习</h1>
-          <div class="row" style="gap:8px;align-items:center">
+          <div class="row" style="gap:6px;align-items:center">
+            ${themeButtonHTML()}
             ${searchButtonHTML()}
             <span class="ui-badge accent" data-streak></span>
           </div>
@@ -670,8 +654,10 @@ export function createReviewView({ onGoStudy, initialSub } = {}) {
    */
   function renderOverview() {
     const stats = store.stats();
-    const due = store.dueQueue();
     const now = Date.now();
+    /* 概览列表与「开始复习」deck 用同一排序：弱的词在前 */
+    const due = store.dueQueue(now, { strengthFirst: true });
+    const plan = store.reviewPlan(now);
     const overdue = due.filter((x) => x.card.due < now - 3600000).length;
     const dueToday = due.length - overdue;
     const favs = store.favWords();
@@ -751,6 +737,9 @@ export function createReviewView({ onGoStudy, initialSub } = {}) {
               ? `逾期 <b>${overdue}</b> · 今天到期 <b>${dueToday}</b>`
               : '今天的词都清完了，明天再来'
           }</p>
+          <p class="rv-hero-plan">
+            今日复习：已完成 <b>${plan.doneToday}</b> / 计划 <b>${plan.planned}</b>${plan.unlimited ? ' · 不限量' : ''}
+          </p>
           <div class="rv-hero-actions">
             <button class="ui-btn default" data-start ${due.length ? '' : 'disabled'}>
               ${icon('play', 14)} ${due.length ? '开始复习' : '暂无到期'}
@@ -770,7 +759,6 @@ export function createReviewView({ onGoStudy, initialSub } = {}) {
         <div class="ui-card-header">
           <div>
             <h3 class="ui-card-title">学习热力图</h3>
-            <p class="ui-card-desc">每天背了多少词，深浅一眼看出坚持度</p>
           </div>
           <span class="rv-heat-scope">近 30 天</span>
         </div>
@@ -790,7 +778,7 @@ export function createReviewView({ onGoStudy, initialSub } = {}) {
         <div class="ui-card-header">
           <div>
             <h3 class="ui-card-title">记忆持久度</h3>
-            <p class="ui-card-desc">按下次复习间隔分档，间隔越长说明记得越牢</p>
+            <p class="ui-card-desc">按稳定度 s 分档，s 越大记得越牢</p>
           </div>
           <span class="rv-dura-scope" title="已学词 = 学过至少一次的词">已学 ${dura.learned} 词</span>
         </div>
@@ -810,7 +798,6 @@ export function createReviewView({ onGoStudy, initialSub } = {}) {
           <div class="rv-acc-head">
             <b class="rv-acc-num${acc.pct === null ? ' is-empty' : ''}">${esc(accText)}</b>
             ${trendHTML(trend)}
-            <span class="rv-acc-hint">「认识」占全部判定的比例</span>
           </div>
           ${accuracyBars(dailyAcc)}
           <div class="rv-progress">
@@ -825,7 +812,6 @@ export function createReviewView({ onGoStudy, initialSub } = {}) {
           <div class="ui-card-header">
             <div>
               <h3 class="ui-card-title">复习趋势</h3>
-              <p class="ui-card-desc">最近 7 天，新学与复习</p>
             </div>
             <div class="rv-card-key">
               <span><i class="k-nw" aria-hidden="true"></i>新学</span>
@@ -839,7 +825,6 @@ export function createReviewView({ onGoStudy, initialSub } = {}) {
           <div class="ui-card-header">
             <div>
               <h3 class="ui-card-title">未来 7 天到期</h3>
-              <p class="ui-card-desc">明天该背多少</p>
             </div>
           </div>
           ${forecastBars(store.dueForecast())}
@@ -855,11 +840,7 @@ export function createReviewView({ onGoStudy, initialSub } = {}) {
           )
           .join('')}
       </div>
-      <div id="tab-body" class="rv-tab-body">${tabBodyHTML()}</div>
-      <p class="rv-note">
-        保持率＝预计还能想起的比例（按记忆强度与距上次复习的天数估算）。
-        不认识 10 分钟后重现；模糊与认识按目标保持率自动拉长间隔。
-      </p>`;
+      <div id="tab-body" class="rv-tab-body">${tabBodyHTML()}</div>`;
 
     syncStreak(stats.streak);
   }
@@ -884,8 +865,9 @@ export function createReviewView({ onGoStudy, initialSub } = {}) {
     applySub();
   }
 
-  function itemHTML(word, badgeHtml, metaText) {
+  function itemHTML(word, badgeHtml, metaText, tier = null) {
     return `<button class="ui-item" data-word="${word.id}">
+      ${tier === null ? '' : `<i class="rv-tier d${tier}" aria-hidden="true" title="记忆持久度 ${esc(DURA_TIERS[tier].name)}"></i>`}
       <span class="ui-item-thumb" style="font-family:var(--font-serif);font-size:15px;font-weight:600">${esc(word.w.slice(0, 1).toUpperCase())}</span>
       <span class="ui-item-body">
         <span class="ui-item-title">${esc(word.w)}</span>
@@ -911,7 +893,8 @@ export function createReviewView({ onGoStudy, initialSub } = {}) {
           <div class="ui-section-head" style="margin-bottom:6px"><h2>${g.name}</h2><span>${g.list.length} 词</span></div>
           ${g.list.map(({ word, card }) => itemHTML(word,
             `<span class="ui-badge ${card.state === 'learning' ? 'rose' : 'sky'}">${stateLabel(card).name}</span><span class="ui-badge outline">${relativeDue(card.due)}</span>`,
-            word.defs?.[0] ? `${word.defs[0][0]} ${word.defs[0][1]}` : (word.ph || '大纲词')
+            word.defs?.[0] ? `${word.defs[0][0]} ${word.defs[0][1]}` : (word.ph || '大纲词'),
+            memTierOf(card)
           )).join('')}
         </div>`).join('')}</div>`;
     }
@@ -940,13 +923,19 @@ export function createReviewView({ onGoStudy, initialSub } = {}) {
     }).join('')}</div>`;
   }
 
-  /** 打开「开始复习」队列 */
+  /** 打开「开始复习」队列（弱词优先 + 每日上限） */
   function startReviewDeck() {
-    const list = store.dueQueue();
-    if (!list.length) return;
+    const plan = store.reviewPlan();
+    const list = store.dueQueue(Date.now(), { limit: plan.remaining, strengthFirst: true });
+    if (!list.length) {
+      toast(plan.dueTotal && plan.remaining === 0
+        ? '今日复习计划已完成，想加练可在「我的」调高每日复习上限'
+        : '今天没有到期的词');
+      return;
+    }
     openDeckPage({
       title: '复习',
-      subtitle: `${list.length} 个到期词 · 停留即判定`,
+      subtitle: `${list.length} 个词 · 弱的先复习 · ${store.recallMode() === 'choose' ? '必须点三档' : '三档或停留判定'}`,
       words: list.map((x) => x.word),
       mode: 'review',
       // 复习完这组 → 完成页显示「去学习」，点了关掉卡片页并切到学习 tab

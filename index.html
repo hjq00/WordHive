@@ -6,10 +6,12 @@
 <meta name="theme-color" content="#F6F7F4" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-<title>WordHive · 考研 / 六级背单词</title>
-<link rel="stylesheet" href="./assets/style.css" />
-<link rel="stylesheet" href="./assets/app.css" />
-<link rel="stylesheet" href="./assets/challenge.css" />
+<meta name="apple-touch-icon" href="./apple-touch-icon.png" />
+<link rel="manifest" href="./manifest.webmanifest" />
+<title>WordHive · Gemini Edition</title>
+<link rel="stylesheet" href="./assets/style.css?v=6" />
+<link rel="stylesheet" href="./assets/app.css?v=6" />
+<link rel="stylesheet" href="./assets/challenge.css?v=6" />
 </head>
 <body>
   <div class="ambient" aria-hidden="true"><i class="b1"></i><i class="b2"></i><i class="b3"></i></div>
@@ -20,5 +22,6 @@
     <div class="toast-wrap" id="toast"></div>
   </div>
   <script type="module" src="./src/main.js"></script>
+<script>if("serviceWorker" in navigator){navigator.serviceWorker.register("./sw.js").catch(function(){});}</script>
 </body>
 </html>

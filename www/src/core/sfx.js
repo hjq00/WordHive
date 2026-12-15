@@ -35,7 +35,14 @@ let broken = false;
  */
 function context() {
   if (broken) return null;
-  if (ctx) return ctx;
+  if (ctx) {
+    /* 已存在但被挂起（切后台、来电、移动端自动播放策略、iOS interrupted）：
+       每次取用都尝试恢复。resume() 是幂等的，running 状态下不会被调用。 */
+    if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
+      if (typeof ctx.resume === 'function') ctx.resume().catch(() => {});
+    }
+    return ctx;
+  }
   if (typeof window === 'undefined') return null;
   const Ctor = window.AudioContext || window.webkitAudioContext;
   if (!Ctor) {
@@ -52,6 +59,9 @@ function context() {
     master = null;
     broken = true;
   }
+  if (ctx && ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+    ctx.resume().catch(() => {});
+  }
   return ctx;
 }
 
@@ -67,6 +77,14 @@ export function unlock() {
   } catch (_) {
     /* 静默降级 */
   }
+}
+
+/* 页面从后台回到前台时恢复音频上下文：Android WebView / iOS 切后台会挂起它，
+   不恢复的话之后所有音效都是静默的（旧版「有时候没有音效」的根因之一）。 */
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) unlock();
+  });
 }
 
 /**
@@ -176,10 +194,42 @@ export function playPass() {
   sequence(523, [1, 1.26, 1.5], 0.1, 0.22, 'sine');
 }
 
+/** 结算星级逐颗点亮：第 0/1/2 颗依次升高大三和弦（C5 → E5 → G5） */
+export function playStar(index = 0) {
+  if (!enabled) return;
+  const freqs = [523.25, 659.25, 783.99];
+  const f = freqs[Math.max(0, Math.min(2, Math.round(Number(index) || 0)))];
+  sequence(f, [1, 1.5], 0.04, 0.16, 'sine');
+}
+
+/** 扭蛋揭晓：按稀有度层次递增 */
+export function playGacha(rarity = 'common') {
+  if (!enabled) return;
+  if (rarity === 'epic') {
+    sequence(523.25, [1, 1.25, 1.5, 2, 2.5], 0.07, 0.24, 'triangle');
+    return;
+  }
+  if (rarity === 'rare') {
+    sequence(493.88, [1, 1.25, 1.5, 2], 0.065, 0.18, 'sine');
+    return;
+  }
+  sequence(440, [1, 1.25, 1.5], 0.06, 0.14, 'sine');
+}
+
 /** 星币入账的小提示音 */
 export function playCoin() {
   if (!enabled) return;
   sequence(1180, [1, 1.5], 0.06, 0.1, 'sine');
+}
+
+/**
+ * 商店试听指定音效包（不受当前已装备包影响，若全局静音则临时唤醒一次让用户听清）。
+ * @param {string} id
+ */
+export function previewPack(id) {
+  unlock();
+  const p = sfxPackById(id);
+  sequence(660, p.correct, p.duration * 0.85, p.duration * 1.8, p.wave);
 }
 
 /** 翻牌翻开的小音效 */

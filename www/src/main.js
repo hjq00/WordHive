@@ -1,6 +1,7 @@
 import { icon } from './core/icons.js';
 import { esc, h, toast } from './core/ui.js';
 import * as store from './core/store.js';
+import { initThemeControl } from './core/theme.js';
 import * as notify from './core/notify.js';
 import { planNotifications, peakStudyHour } from './core/notify-plan.js';
 import { createStudyView } from './views/study.js';
@@ -8,6 +9,7 @@ import { createReviewView } from './views/review.js';
 import { createLibraryView } from './views/library.js';
 import { createChallengeView } from './views/challenge.js';
 import { createMeView } from './views/me.js';
+import { playWordHiveIntro } from './views/intro.js';
 
 /* 底部导航固定 5 项：学习 / 复习 / 闯关 / 素材 / 我的，闯关居正中间。
  * AI 已并入复习页（子页签），不再单列 tab（v1.5）。 */
@@ -76,7 +78,13 @@ function makeView(tab) {
   // 学习页完成一组 → 去复习；复习页 / 收藏队列 / AI 本篇词汇完成一组 → 去学习。
   // 两边参数名不同，分别传对：study 与 me 用 onGoReview，review 与 ai 用 onGoStudy。
   const opts = { onGoReview: () => switchTab('review') };
-  if (tab === 'study') return createStudyView({ ...opts, onBookChange: () => renderTabbar() });
+  if (tab === 'study') {
+    return createStudyView({
+      ...opts,
+      onBookChange: () => renderTabbar(),
+      onGoChallenge: () => switchTab('challenge')
+    });
+  }
   if (tab === 'review') {
     /* review.js 契约：createReviewView({ onGoStudy, initialSub })
      * 深链 ?tab=ai 时在**创建时**就把子页签定到 'ai'（方案 A，推荐）；
@@ -351,12 +359,17 @@ function openReviewAI() {
   requestAnimationFrame(() => applyReviewSub());
 }
 
-applyTheme();
+initThemeControl();
 const initialTab = params.get('tab');
 if (initialTab === 'ai') {
   openReviewAI();
 } else {
   switchTab(TABS.some((t) => t.id === initialTab) ? initialTab : 'study');
+}
+
+/* 首次进入首页（或未指定深链 tab）播放 WordHive「金蜂入蜜 · 蜂窝网络」开场创意动画 */
+if ((!initialTab || initialTab === 'study') && params.get('nointro') !== '1') {
+  playWordHiveIntro();
 }
 
 const deepWord = params.get('word');

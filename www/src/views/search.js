@@ -13,7 +13,7 @@ const boundButtons = new WeakSet();
 const HINT_HTML = '<p class="tiny muted" style="margin:10px 2px;line-height:1.7">输入英文或中文开始搜索</p>';
 
 /** 未配置密钥时输入框下方的常驻提示（只渲染一次，不随输入重复刷新） */
-const AI_OFF_TIP = '<div class="search-tip">AI 释义未启用：去「我的 → 大模型」填写 BigModel 密钥后即可查任意词</div>';
+const AI_OFF_TIP = '<div class="search-tip">AI 释义未启用：去「我的 → 大模型」配置接口后即可查任意词</div>';
 
 /** 英文结果上限，避免长查询把页面塞满 */
 const MAX_RESULTS = 60;

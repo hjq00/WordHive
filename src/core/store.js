@@ -1,5 +1,5 @@
 import { BOOKS, ALL_WORDS, WORD_MAP, getBook } from '../data/books.js';
-import { DAY, blankCard, schedule, retention, stateLabel, migrateCard } from './srs.js';
+import { DAY, blankCard, schedule, retention, stateLabel, migrateCard, memTierOf } from './srs.js';
 import {
   SPIRITS,
   spiritById,
@@ -11,17 +11,25 @@ import {
   FLIP,
   TOOLS,
   COSMETICS,
-  MAX_STARS,
   titleOf
 } from '../data/rewards.js';
-import { starsOf, isPassed, MAX_LEVELS, levelStars } from './challenge.js';
+import {
+  starsOf,
+  isPassed,
+  levelStars,
+  MODES,
+  modeOf,
+  DEFAULT_MODE,
+  maxLevelsOf,
+  LEVEL_QCOUNT
+} from './challenge.js';
 
 const KEY = 'wordhive.app.v1';
 const round = (v, n) => { const p = 10 ** n; return Math.round(v * p) / p; };
 const listeners = new Set();
 
 const DEFAULTS = {
-  version: 2,
+  version: 3,
   createdAt: 0,
   settings: {
     bookId: 'kaoyan',
@@ -37,10 +45,17 @@ const DEFAULTS = {
     /* 视频课在线地址前缀：填了之后按「前缀 + 文件名」在线播放 */
     videoBase: '',
     sensitivity: 'standard',
+    /* 背词模式：
+       - 'swipe'  上下刷词（默认）＝滑动卡片，按停留时长自动判定，底部三档按钮兜底修正
+       - 'choose' 选择模式＝完全不看停留时间，必须点「不认识 / 模糊 / 认识」才进下一张，滑动无效
+       对学习新词、复习、收藏队列一律生效。 */
+    recallMode: 'swipe',
     showDwell: true,
     api: { base: 'https://open.bigmodel.cn/api/paas/v4', key: '', model: 'glm-4-flash' },
     watchSite: '',
     targetRetention: 0.9,
+    /* 每日复习上限（含重学词）；0 = 不限。演示/统计接口默认仍返回全部到期词 */
+    reviewDailyMax: 60,
     notifySmart: true,
     notifyMax: 2,
     notifyTone: 'gentle',
@@ -48,9 +63,10 @@ const DEFAULTS = {
     notifyOnlyDue: false,
     /* 是否已经在启动时走过一次通知授权流程：true 后不再自动弹系统权限框 */
     notifyAsked: false,
-    /* 闯关模式设置：与 settings 其余项同源持久化（闯关页与「我的」双向同步） */
+    /* 闯关模式设置：与 settings 其余项同源持久化（闯关页与「我的」双向同步）。
+       qCount 固定 20，换档 UI 已删除——字段保留是为了兼容旧备份。 */
     challenge: {
-      qCount: 10, // 每关题数：5 / 10 / 15 / 20 / 30
+      qCount: LEVEL_QCOUNT, // 每关题数：固定 20
       sound: true // 对/错音效开关，与全局 autoSpeak（读单词）互相独立
     }
   },
@@ -60,10 +76,13 @@ const DEFAULTS = {
   lastRemind: '',
   notifyLog: [],
   demo: false,
-  /* 闯关模式数据：关卡星（成就，不可消费）+ 星币（流通）+ 收集与养成 */
+  /* 闯关模式数据：关卡星（成就，不可消费）+ 星币（流通）+ 收集与养成。
+     v1.8 起进度按模式拆分：progress[modeId] = { '1': rec, ... }，
+     旧扁平 levels 在 withChallengeDefaults 里迁移到 progress.cet6。 */
   challengeState: {
-    levels: {}, // { '1': { stars, bestAccuracy, attempts, lastAt } }
-    history: [], // 最近 20 次关卡记录
+    mode: DEFAULT_MODE, // 当前模式 id（非法值归一回 DEFAULT_MODE）
+    progress: {}, // { [modeId]: { '1': { stars, bestAccuracy, attempts, lastAt } } }
+    history: [], // 最近 20 次关卡记录（条目含 mode 字段）
     coins: 0, // 星币余额
     coinDay: '', // 星币每日计数归属日（dateKey）
     coinDaily: { review: 0, firstClear: 0, reviewWords: 0 }, // 当日已领次数 / 已清复习词数
@@ -89,14 +108,21 @@ function withApiDefaults(settings) {
 }
 
 function migrateState(s) {
-  const need = s.version < 2 || Object.values(s.cards || {}).some((c) => c && (c.alg !== 2 || !(Number(c.s) > 0) || !(Number(c.d) >= 1)));
+  /* 背词模式：v3 之前的存档没有这个字段（旧备份、手工改坏的 JSON 同理），
+     缺省 / 非法值一律归一到上下刷词。这一句必须在下面的 early return 之前。 */
+  if (s.settings && s.settings.recallMode !== 'choose') s.settings.recallMode = 'swipe';
+  const cards = Object.values(s.cards || {});
+  const need = s.version < 3 || cards.some((c) => c && (
+    c.alg !== 3
+    || !(Number(c.s) > 0)
+    || !(Number(c.d) >= 1)
+    || !(Number(c.relearnStep) >= -1)
+    || c.lastG == null
+  ));
   if (!need) return;
   Object.keys(s.cards || {}).forEach((id) => { s.cards[id] = migrateCard(s.cards[id]); });
-  s.version = 2;
+  s.version = 3;
 }
-
-/** 每关题数的合法档位（闯关页与「我的」共用，避免两处写死） */
-export const CHALLENGE_QCOUNTS = [5, 10, 15, 20, 30];
 
 /** 非负整数，脏数据一律归零 */
 const int0 = (v) => {
@@ -110,16 +136,53 @@ const str = (v, fallback = '') => (typeof v === 'string' ? v : fallback);
 /**
  * 老版本可能存了 `passedLevels: N`（已通关数）。
  * 换算成前 N 关各 2 星 —— 至少保住用户进度，不要直接丢弃。
+ * 旧扁平进度一律归属默认模式（cet6）。
  * @param {number} passed
  * @returns {object} levels
  */
 function migratePassedLevels(passed) {
-  const n = Math.min(MAX_LEVELS, Math.max(0, Math.round(Number(passed) || 0)));
+  const max = maxLevelsOf(DEFAULT_MODE);
+  const n = Math.min(max, Math.max(0, Math.round(Number(passed) || 0)));
   const levels = {};
   for (let i = 1; i <= n; i += 1) {
     levels[String(i)] = { stars: 2, bestAccuracy: 0.6, attempts: 1, lastAt: 0 };
   }
   return levels;
+}
+
+/**
+ * 单条关卡记录归一：星钳到 0–3、正确率钳到 0–1、计数归零兜底。
+ * @param {object} rec 原始记录
+ * @returns {object} 干净的关卡记录
+ */
+function normalizeLevelRec(rec) {
+  const stars = Math.min(3, Math.max(0, Math.round(Number(rec.stars) || 0)));
+  const acc = Number(rec.bestAccuracy);
+  return {
+    stars,
+    bestAccuracy: Number.isFinite(acc) ? Math.min(1, Math.max(0, acc)) : 0,
+    attempts: int0(rec.attempts),
+    lastAt: int0(rec.lastAt)
+  };
+}
+
+/**
+ * 归一一个模式的关卡进度：键必须是 1..该模式 maxLevels 内的整数，其余丢弃。
+ * @param {object} src 原始 levels 对象
+ * @param {string} modeId 模式 id
+ * @returns {object} 干净的 levels 对象
+ */
+function normalizeProgressLevels(src, modeId) {
+  const max = maxLevelsOf(modeId);
+  const out = {};
+  if (!src || typeof src !== 'object' || Array.isArray(src)) return out;
+  Object.keys(src).forEach((k) => {
+    const n = Math.round(Number(k));
+    const rec = src[k];
+    if (!Number.isFinite(n) || n < 1 || n > max || !rec || typeof rec !== 'object') return;
+    out[String(n)] = normalizeLevelRec(rec);
+  });
+  return out;
 }
 
 /**
@@ -134,29 +197,28 @@ function withChallengeDefaults(target) {
   /* ---- settings.challenge ---- */
   const settings = s.settings || (s.settings = {});
   const rawChallenge = settings.challenge && typeof settings.challenge === 'object' ? settings.challenge : {};
-  const qCount = CHALLENGE_QCOUNTS.includes(Number(rawChallenge.qCount)) ? Number(rawChallenge.qCount) : 10;
-  settings.challenge = { qCount, sound: rawChallenge.sound !== false };
+  /* qCount 固定 20：换档 UI 已删除，旧存档里的任何档位一律归一到 20 */
+  settings.challenge = { qCount: LEVEL_QCOUNT, sound: rawChallenge.sound !== false };
 
   /* ---- challengeState ---- */
   const raw = s.challengeState && typeof s.challengeState === 'object' ? s.challengeState : {};
-  const levelsSrc = raw.levels && typeof raw.levels === 'object' && !Array.isArray(raw.levels) ? raw.levels : null;
-  const levels = {};
-  if (levelsSrc) {
-    Object.keys(levelsSrc).forEach((key) => {
-      const n = Math.round(Number(key));
-      const rec = levelsSrc[key];
-      if (!Number.isFinite(n) || n < 1 || n > MAX_LEVELS || !rec || typeof rec !== 'object') return;
-      const stars = Math.min(3, Math.max(0, Math.round(Number(rec.stars) || 0)));
-      const acc = Number(rec.bestAccuracy);
-      levels[String(n)] = {
-        stars,
-        bestAccuracy: Number.isFinite(acc) ? Math.min(1, Math.max(0, acc)) : 0,
-        attempts: int0(rec.attempts),
-        lastAt: int0(rec.lastAt)
-      };
-    });
+
+  /* ---- 各模式进度 progress ---- */
+  const progressSrc = raw.progress && typeof raw.progress === 'object' && !Array.isArray(raw.progress) ? raw.progress : {};
+  const progress = {};
+  MODES.forEach((m) => {
+    progress[m.id] = normalizeProgressLevels(progressSrc[m.id], m.id);
+  });
+
+  /* 旧扁平 levels 迁移：归一后合并进默认模式（旧数据优先，覆盖同键），
+     迁移完即丢弃，存档里不再保留扁平 levels。 */
+  const legacySrc = raw.levels && typeof raw.levels === 'object' && !Array.isArray(raw.levels) ? raw.levels : null;
+  if (legacySrc && Object.keys(legacySrc).length) {
+    const legacy = normalizeProgressLevels(legacySrc, DEFAULT_MODE);
+    if (raw.passedLevels != null) Object.assign(legacy, migratePassedLevels(raw.passedLevels));
+    Object.assign(progress[DEFAULT_MODE], legacy);
   } else if (raw.passedLevels != null) {
-    Object.assign(levels, migratePassedLevels(raw.passedLevels));
+    Object.assign(progress[DEFAULT_MODE], migratePassedLevels(raw.passedLevels));
   }
 
   const daily = raw.coinDaily && typeof raw.coinDaily === 'object' ? raw.coinDaily : {};
@@ -175,7 +237,8 @@ function withChallengeDefaults(target) {
     : [];
 
   s.challengeState = {
-    levels,
+    mode: MODES.some((m) => m.id === raw.mode) ? raw.mode : DEFAULT_MODE,
+    progress,
     history: Array.isArray(raw.history)
       ? raw.history.filter((h) => h && typeof h === 'object').slice(0, 20)
       : [],
@@ -319,9 +382,27 @@ export function bookProgress(bookId = state.settings.bookId) {
 }
 
 /** 今日新词：本书里还没学过的词 */
+/**
+ * 今日新词队列。
+ *
+ * 词库里若有「句子级词条」（`w.sent`，如六级写作的整句表达），每组固定留
+ * `SENT_QUOTA` 个名额给句子——否则按词库顺序排在前面的单词永远先被背走，
+ * 句子要等好几天才轮到。句子不够时名额自动还给普通词。
+ */
+const SENT_QUOTA = 4;
+
 export function newQueue(limit = state.settings.dailyNew) {
+  const n = Math.max(0, limit);
   const words = bookWords().filter((w) => !state.cards[w.id]);
-  return words.slice(0, Math.max(0, limit));
+  const plain = words.filter((w) => !w.sent);
+  const sents = words.filter((w) => w.sent);
+  if (!sents.length) return plain.slice(0, n);
+
+  const takeSent = Math.min(sents.length, Math.min(SENT_QUOTA, n));
+  const takePlain = Math.min(plain.length, n - takeSent);
+  /* 普通词不够时，用剩下的句子补满 */
+  const extraSent = Math.min(sents.length - takeSent, n - takeSent - takePlain);
+  return [...plain.slice(0, takePlain), ...sents.slice(0, takeSent + extraSent)];
 }
 
 export function newLeft() {
@@ -332,13 +413,51 @@ export function learnedToday() {
   return state.days[today()]?.learn || 0;
 }
 
-/** 到期复习：按逾期时长排序 */
-export function dueQueue(now = Date.now()) {
-  return Object.entries(state.cards)
+/**
+ * 到期复习队列。
+ *
+ * @param {number} [now] 基准时间（毫秒）
+ * @param {object} [opts]
+ * @param {number} [opts.limit=Infinity] 最多返回多少条（统计/通知不传 = 全部）
+ * @param {boolean} [opts.strengthFirst=false] true 时按记忆持久度升序（弱词先复习），
+ *   同档再按 due 升序；复习页显式传 true。
+ * @returns {{word: object, card: object}[]}
+ */
+export function dueQueue(now = Date.now(), { limit = Infinity, strengthFirst = false } = {}) {
+  const list = Object.entries(state.cards)
     .filter(([, c]) => c.due <= now)
     .map(([id, c]) => ({ word: WORD_MAP.get(id), card: c }))
     .filter((x) => x.word)
-    .sort((a, b) => a.card.due - b.card.due);
+    .sort((a, b) => {
+      if (strengthFirst) {
+        const byTier = memTierOf(a.card) - memTierOf(b.card);
+        if (byTier) return byTier;
+      }
+      return a.card.due - b.card.due;
+    });
+  const n = Number(limit);
+  return Number.isFinite(n) && n >= 0 ? list.slice(0, n) : list;
+}
+
+/**
+ * 今日复习计划：配额、已完成量、还能排多少。
+ *
+ * `reviewDailyMax` 是每日最多「开始复习」的到期词数（0 = 不限）。
+ * doneToday 取 `state.days[today].review`（当天所有复习判定，含重学链）。
+ *
+ * @param {number} [now]
+ * @returns {{dueTotal:number, planned:number, doneToday:number, limit:number, remaining:number, unlimited:boolean}}
+ */
+export function reviewPlan(now = Date.now()) {
+  const nowMs = Number(now) || Date.now();
+  const dueTotal = dueQueue(nowMs).length;
+  const rawLimit = Math.max(0, Math.round(Number(state.settings.reviewDailyMax) || 0));
+  const limit = rawLimit || Infinity;
+  const doneToday = int0((state.days[dateKey(nowMs)] || {}).review);
+  /* 今日计划 = 已复习 + 剩余到期，再按上限截断；remaining 是还能排进 deck 的量 */
+  const planned = Math.min(doneToday + dueTotal, limit);
+  const remaining = Math.max(0, planned - doneToday);
+  return { dueTotal, planned, doneToday, limit, remaining, unlimited: !rawLimit };
 }
 
 export function upcomingQueue(now = Date.now()) {
@@ -485,6 +604,29 @@ export function switchBook(id) {
   emit();
 }
 
+/* ---------------- 背词模式 ---------------- */
+
+/**
+ * 当前背词模式（永远是合法值）。
+ * @returns {'swipe'|'choose'} swipe 上下刷词 / choose 选择模式
+ */
+export function recallMode() {
+  return state.settings.recallMode === 'choose' ? 'choose' : 'swipe';
+}
+
+/**
+ * 切换背词模式（「我的」页分段控件调用）。
+ * 非法值归一到 swipe；写入后立即持久化并广播，study 视图据此重挂卡片队列。
+ * @param {'swipe'|'choose'} mode
+ * @returns {'swipe'|'choose'} 实际生效的模式
+ */
+export function setRecallMode(mode) {
+  const next = mode === 'choose' ? 'choose' : 'swipe';
+  state.settings.recallMode = next;
+  emit();
+  return next;
+}
+
 /* ---------------- 数据 ---------------- */
 export function exportData() {
   const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
@@ -580,6 +722,26 @@ export function seedDemo() {
     d.setDate(d.getDate() - i);
     state.days[dateKey(d)] = counts[6 - i];
   }
+  /* 演示闯关进度：前 4 关已通关、第 5 关待挑战、少量星币/碎片与 4 只精灵，方便预览全链路 */
+  const cs = state.challengeState;
+  cs.mode = DEFAULT_MODE;
+  cs.progress[DEFAULT_MODE] = {
+    1: { stars: 3, bestAccuracy: 0.95, attempts: 1, lastAt: now - 3 * DAY },
+    2: { stars: 3, bestAccuracy: 0.9, attempts: 1, lastAt: now - 2 * DAY },
+    3: { stars: 2, bestAccuracy: 0.75, attempts: 2, lastAt: now - DAY },
+    4: { stars: 3, bestAccuracy: 0.85, attempts: 1, lastAt: now - 3600000 * 5 }
+  };
+  cs.coins = 128;
+  cs.spiritDust = 36;
+  cs.pity = 4;
+  cs.spirits = {
+    sprout: { count: 2, obtainedAt: now - 3 * DAY },
+    owl: { count: 1, obtainedAt: now - 2 * DAY },
+    sparkle: { count: 1, obtainedAt: now - DAY },
+    fox: { count: 1, obtainedAt: now - 3600000 * 6 }
+  };
+  cs.equippedSpirit = 'owl';
+  cs.tree = { water: 5, sun: 4, growth: 70, stage: 1, lastHarvest: '' };
   state.demo = true;
   emit();
 }
@@ -592,30 +754,46 @@ export function allWords() {
    闯关模式：数据读取
    ============================================================ */
 
-/** 闯关原始数据（levels / history / 星币 / 精灵 / 树 / 装扮） */
+/** 闯关原始数据（mode / progress / history / 星币 / 精灵 / 树 / 装扮） */
 export function challengeData() {
   return state.challengeState;
 }
 
-/** 闯关设置（每关题数 / 音效开关） */
+/** 当前模式 id（归一后的，永远合法） */
+export function challengeMode() {
+  return modeOf(state.challengeState.mode).id;
+}
+
+/**
+ * 某一模式的关卡进度对象（'1' → rec）。不传用当前模式。
+ * @param {string} [modeId]
+ * @returns {object}
+ */
+export function challengeLevels(modeId) {
+  const cs = state.challengeState;
+  const id = modeOf(modeId || cs.mode).id;
+  return cs.progress[id] || (cs.progress[id] = {});
+}
+
+/** 闯关设置（音效开关；qCount 固定 20，字段保留只为兼容旧备份读取方） */
 export function challengeSettings() {
   const c = state.settings.challenge || {};
   return {
-    qCount: CHALLENGE_QCOUNTS.includes(Number(c.qCount)) ? Number(c.qCount) : 10,
+    qCount: LEVEL_QCOUNT,
     sound: c.sound !== false
   };
 }
 
 /**
  * 写闯关设置（闯关页与「我的」都走这里，保证两处永远同源）。
+ * qCount 已固定 20（换档 UI 删除）：写入任何档位都归一到 20，仅作 API 兼容保留。
  * @param {'qCount'|'sound'} key
  * @param {number|boolean} value
  */
 export function setChallengeSetting(key, value) {
   if (key === 'qCount') {
-    const n = CHALLENGE_QCOUNTS.includes(Number(value)) ? Number(value) : 10;
-    setSetting('challenge.qCount', n);
-    return n;
+    setSetting('challenge.qCount', LEVEL_QCOUNT);
+    return LEVEL_QCOUNT;
   }
   if (key === 'sound') {
     const on = value !== false;
@@ -625,17 +803,50 @@ export function setChallengeSetting(key, value) {
   return null;
 }
 
-/** 累计关卡星 / 星币 / 碎片 / 称号，供地图头部与「我的」展示 */
-export function challengeSummary() {
+/**
+ * 切换闯关模式（进度按模式独立存储，切换只影响视图与后续结算）。
+ * @param {string} id 模式 id（非法值忽略）
+ * @returns {boolean} 是否切换成功
+ */
+export function setChallengeMode(id) {
+  const next = modeOf(id);
+  if (next.id === challengeMode() && state.challengeState.mode === next.id) return false;
+  state.challengeState.mode = next.id;
+  emit();
+  return true;
+}
+
+/**
+ * 累计关卡星 / 星币 / 碎片 / 称号，供地图头部与「我的」展示。
+ * 统计口径是**单个模式**：total / maxStars / levels 都针对传入模式（缺省当前模式）。
+ * @param {string} [modeId]
+ */
+export function challengeSummary(modeId) {
   const cs = state.challengeState;
+  const id = modeOf(modeId || cs.mode).id;
+  const levels = challengeLevels(id);
+  const maxLevels = maxLevelsOf(id);
   let total = 0;
-  for (let i = 1; i <= MAX_LEVELS; i += 1) total += levelStars(cs.levels, i);
+  let passedCount = 0;
+  let perfectCount = 0;
+  for (let i = 1; i <= maxLevels; i += 1) {
+    const st = levelStars(levels, i);
+    total += st;
+    if (isPassed(st)) passedCount += 1;
+    if (st >= 3) perfectCount += 1;
+  }
   return {
-    levels: cs.levels,
+    modeId: id,
+    modeName: modeOf(id).name,
+    levels,
     total,
-    maxStars: MAX_STARS,
+    maxStars: maxLevels * 3,
+    passedCount,
+    perfectCount,
+    maxLevels,
     coins: cs.coins,
     dust: cs.spiritDust,
+    spiritCount: Object.keys(cs.spirits || {}).length,
     title: titleOf(total)
   };
 }
@@ -812,14 +1023,18 @@ export function creditReviewCoins(cleared = 1) {
  * 结算一关。
  *
  * 星级：accuracy = correct / qCount（不四舍五入）→ starsOf。
- * 记录只升不降：levels[level].stars = max(旧, 新)，attempts +1。
- * 1 星 / 0 星也会写入 levels（保留尝试次数），只是不解锁下一关。
+ * 记录只升不降：progress[mode][level].stars = max(旧, 新)，attempts +1。
+ * 1 星 / 0 星也会写入进度（保留尝试次数），只是不解锁下一关。
+ * history 条目带 mode 字段，星币结算逻辑不变。
  *
+ * @param {string} mode 模式 id（非法值自动回落默认模式）
  * @param {{level:number, bookId?:string, qCount:number, correct:number}} cfg
  * @returns {{stars:number, passed:boolean, isNewRecord:boolean, accuracy:number, coinsEarned:number, bestStars:number}}
  */
-export function finishLevel({ level, bookId, qCount, correct } = {}) {
-  const lv = Math.min(MAX_LEVELS, Math.max(1, Math.round(Number(level) || 1)));
+export function finishLevel(mode, { level, bookId, qCount, correct } = {}) {
+  const modeId = modeOf(mode).id;
+  const maxLevels = maxLevelsOf(modeId);
+  const lv = Math.min(maxLevels, Math.max(1, Math.round(Number(level) || 1)));
   const q = Math.max(1, Math.round(Number(qCount) || 1));
   const c = Math.min(q, Math.max(0, Math.round(Number(correct) || 0)));
   const accuracy = c / q;
@@ -827,12 +1042,14 @@ export function finishLevel({ level, bookId, qCount, correct } = {}) {
   const passed = isPassed(stars);
 
   const cs = state.challengeState;
-  const prev = cs.levels[String(lv)] || { stars: 0, bestAccuracy: 0, attempts: 0, lastAt: 0 };
+  if (!cs.progress[modeId] || typeof cs.progress[modeId] !== 'object') cs.progress[modeId] = {};
+  const levels = cs.progress[modeId];
+  const prev = levels[String(lv)] || { stars: 0, bestAccuracy: 0, attempts: 0, lastAt: 0 };
   const prevStars = int0(prev.stars);
   const bestStars = Math.max(prevStars, stars);
   const isNewRecord = stars > prevStars;
 
-  cs.levels[String(lv)] = {
+  levels[String(lv)] = {
     stars: bestStars,
     bestAccuracy: Math.max(Number(prev.bestAccuracy) || 0, accuracy),
     attempts: int0(prev.attempts) + 1,
@@ -841,8 +1058,9 @@ export function finishLevel({ level, bookId, qCount, correct } = {}) {
 
   cs.history.unshift({
     at: Date.now(),
+    mode: modeId,
     level: lv,
-    bookId: bookId || state.settings.bookId,
+    bookId: bookId || modeOf(modeId).bookId,
     qCount: q,
     correct: c,
     accuracy: Math.round(accuracy * 1000) / 1000,
@@ -950,6 +1168,58 @@ export function drawSpirit(rng = Math.random) {
   if (rarity !== 'common') cs.pity = 0;
   emit();
   return { ok: true, spirit, isNew, dust, rarity, pity: cs.pity };
+}
+
+/** 十连抽价格：9 折优惠（90 ✦），且保证至少出 1 只稀有及以上 */
+export const DRAW_TEN_COST = Math.round(DRAW_COST * 9);
+
+/**
+ * 精灵十连抽：一次性结算 10 抽，仅 emit() 一次。
+ * 延续现有保底计数（pity），每满 PITY_MAX 必出稀有及以上。
+ *
+ * @param {() => number} [rng]
+ * @returns {{ok:boolean, reason?:string, items?:Array<object>, newCount?:number, totalDust?:number, bestRarity?:string, pity?:number}}
+ */
+export function drawSpiritTen(rng = Math.random) {
+  const cs = state.challengeState;
+  if (cs.coins < DRAW_TEN_COST) return { ok: false, reason: 'no_coins' };
+  cs.coins -= DRAW_TEN_COST;
+
+  const items = [];
+  let newCount = 0;
+  let totalDust = 0;
+  let bestRarity = 'common';
+  const rank = { common: 0, rare: 1, epic: 2 };
+
+  for (let i = 0; i < 10; i += 1) {
+    cs.pity = Math.min(PITY_MAX - 1, int0(cs.pity)) + 1;
+    const forceRare = cs.pity >= PITY_MAX;
+    const rarity = rollRarity(rng, forceRare);
+    const pool = SPIRITS.filter((s) => s.rarity === rarity);
+    const spirit = pickByWeight(pool.length ? pool : SPIRITS, rng);
+    if (!spirit) continue;
+
+    let dust = 0;
+    let isNew = false;
+    const owned = cs.spirits[spirit.id];
+    if (owned) {
+      dust = (RARITY[spirit.rarity] || RARITY.common).dust;
+      owned.count = int0(owned.count) + 1;
+      owned.obtainedAt = owned.obtainedAt || Date.now();
+      cs.spiritDust += dust;
+      totalDust += dust;
+    } else {
+      cs.spirits[spirit.id] = { count: 1, obtainedAt: Date.now() };
+      isNew = true;
+      newCount += 1;
+    }
+    if (rarity !== 'common') cs.pity = 0;
+    if (rank[rarity] > rank[bestRarity]) bestRarity = rarity;
+    items.push({ spirit, isNew, dust, rarity });
+  }
+
+  emit();
+  return { ok: true, items, newCount, totalDust, bestRarity, pity: cs.pity };
 }
 
 /**
@@ -1180,4 +1450,38 @@ export function doFlip(rng = Math.random) {
   }
   emit();
   return { ok: true, prize, text };
+}
+
+/**
+ * 三牌选一幸运翻牌：
+ *   玩家从 3 张卡里翻开 chosenIndex 那一张（真实发奖），
+ *   另外 2 张同步生成「擦肩而过」的展示奖品（不入账），大幅提升翻牌仪式感。
+ *
+ * @param {number} chosenIndex 0 | 1 | 2
+ * @param {() => number} [rng]
+ * @returns {{ok:boolean, reason?:string, chosenIndex?:number, cards?:Array<{prize:object,text:string,won:boolean}>, prize?:object, text?:string}}
+ */
+export function doFlipThree(chosenIndex = 1, rng = Math.random) {
+  const res = doFlip(rng);
+  if (!res.ok) return res;
+  const pick = Math.max(0, Math.min(2, Math.round(Number(chosenIndex) || 0)));
+  const previewText = (prize) => {
+    if (!prize) return '神秘奖品';
+    if (prize.kind === 'coins') {
+      const n = Math.max(1, int0(prize.min) || 1) + Math.floor(rng() * (Math.max(1, int0(prize.max) - int0(prize.min) + 1)));
+      return `星币 +${n}`;
+    }
+    if (prize.kind === 'dust') {
+      const n = Math.max(1, int0(prize.min) || 1) + Math.floor(rng() * (Math.max(1, int0(prize.max) - int0(prize.min) + 1)));
+      return `精灵碎片 +${n}`;
+    }
+    const tool = TOOLS[Math.floor(rng() * TOOLS.length) % TOOLS.length] || TOOLS[0];
+    return `${tool.name} → +${tool.price} ✦`;
+  };
+  const cards = [0, 1, 2].map((idx) => {
+    if (idx === pick) return { prize: res.prize, text: res.text, won: true };
+    const decoy = pickByWeight(FLIP.pool, rng) || FLIP.pool[0];
+    return { prize: decoy, text: previewText(decoy), won: false };
+  });
+  return { ok: true, chosenIndex: pick, cards, prize: res.prize, text: res.text };
 }

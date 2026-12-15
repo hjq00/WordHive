@@ -45,20 +45,12 @@
   min-height: 100%;
   height: auto;
   justify-content: center;
-  /* 顶部避让状态栏：沉浸式设备按安全区让出，非沉浸式多留 10px 呼吸 */
-  padding: calc(12px + env(safe-area-inset-top, 0px) + 10px) 20px 12px;
+  /* 顶部避让状态栏：沉浸式设备按安全区让出，非沉浸式多留 10px 呼吸；
+     底部额外让出 tabbar 高度 —— 复习卡的三档按钮是 sticky 定位，
+     padding 不够时按钮会落到 tabbar 底下，手指点上去被 tabbar 接走（表现为「点了没反应」）。 */
+  padding: calc(12px + env(safe-area-inset-top, 0px) + 10px) 20px calc(var(--tab-h) + env(safe-area-inset-bottom, 0px) + 10px);
 }
 .word-card { flex: 0 0 auto; }
-
-.deck-tip {
-  padding: 0 22px 7px;
-  font-size: 10.5px;
-  line-height: 1.5;
-  color: var(--muted);
-  text-align: center;
-  transition: opacity 0.3s var(--ease);
-}
-.deck-tip.off { opacity: 0; height: 0; padding: 0; overflow: hidden; }
 
 /* ---- 词卡工具区 ---- */
 .card-tools { display: flex; align-items: center; gap: 4px; }
@@ -414,7 +406,6 @@
   .word-card { padding: 16px 16px 14px; }
   .slide { padding: calc(4px + env(safe-area-inset-top, 0px) + 8px) 16px 8px; }
   .mne { margin-top: 10px; }
-  .deck-tip { display: none; }
 }
 
 /* 截图 / 低性能设备：禁用过渡 */
@@ -425,6 +416,27 @@
 
 /* ---- 单词在背景上，不在卡片里 ---- */
 .slide { position: relative; overflow: hidden; }
+/* 句子级词条（w.sent）：整句表达比单词长得多，字号收小、行高放开，
+   否则会撑到 4~5 行并把最后一行顶到 tabbar 下面。 */
+.slide.is-sent .word {
+  font-size: clamp(19px, 5.1vw, 28px);
+  line-height: 1.42;
+  letter-spacing: 0;
+  font-weight: 600;
+}
+.slide.is-sent .bg-wm {
+  font-size: clamp(34px, 10vw, 56px);
+  opacity: 0.03;
+  white-space: nowrap;
+  overflow: hidden;
+  max-width: 100%;
+  line-height: 1.05;
+}
+/* 句子卡内容比单词卡矮，居中会在下方留一大片空；改为顶部对齐，视觉更稳 */
+.slide.is-sent {
+  justify-content: flex-start;
+}
+
 .bg-wm {
   position: absolute;
   /* 不再向顶部溢出：从卡片顶部内侧开始，避免大字贴到状态栏 / 挖孔区域 */
@@ -570,19 +582,6 @@
 .vid-empty b { color: #e9efea; font-size: 13px; font-weight: 500; }
 .vid-empty span { font-size: 11px; line-height: 1.5; }
 .vid-empty .ve-ic { width: 44px; height: 44px; border-radius: 14px; background: rgba(255, 255, 255, 0.08); display: grid; place-items: center; margin-bottom: 4px; }
-.vid-fs {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  width: 30px;
-  height: 30px;
-  display: grid;
-  place-items: center;
-  border-radius: 8px;
-  background: rgba(0, 0, 0, 0.45);
-  color: #fff;
-  backdrop-filter: blur(4px);
-}
 .th-pane:fullscreen { background: #000; }
 .th-pane:fullscreen video { width: 100%; height: 100%; }
 
@@ -819,9 +818,10 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 34px;
+  /* 触控目标 ≥44pt */
+  min-height: 44px;
   padding: 0 14px;
-  border-radius: 999px;
+  border-radius: var(--radius-md);
   border: 1px solid var(--line);
   background: var(--surface);
   font-size: 12.5px;
@@ -830,6 +830,7 @@
   -webkit-tap-highlight-color: transparent;
   transition: border-color .16s var(--ease), background .16s var(--ease), color .16s var(--ease);
 }
+.exam-chip:active { background: var(--surface-3); }
 .exam-chip i {
   font-style: normal;
   font-size: 11px;
@@ -1098,4 +1099,41 @@
   .dict-word { font-size: 26px; }
   .dict-def { font-size: 14px; }
   .dict-sec { padding: 12px 0; }
+}
+
+/* ============================================================
+   减少动态效果（v1.7 补齐）
+   app.css 管着二级页、弹层、提醒条、加载圈这些「会动」的东西，
+   之前一个 prefers-reduced-motion 都没有 —— 减动效用户打开 App
+   照样被推屏 / 弹层 / 转圈糊一脸。
+   原则：不做位移 / 缩放 / 旋转，只保留状态本身的底色与边框变化。
+   ============================================================ */
+@media (prefers-reduced-motion: reduce) {
+  /* 二级页：直接到位，不推屏 */
+  .subpage { transition: none; }
+  .subpage.on { transform: none; }
+
+  /* 提醒条：不做入场动画 */
+  .reminder { animation: none; }
+
+  /* 加载圈：转圈是纯装饰性动效，停掉（用户仍能看到「正在加载」的文字） */
+  .spinner { animation: none; }
+
+  /* 所有按压 / 悬停过渡：只留底色与边框变化，不做 transform */
+  .opt,
+  .exam-chip,
+  .pick,
+  .tab,
+  .card-extra .det-tab {
+    transition: border-color 0.16s, background 0.16s, color 0.16s;
+  }
+  .opt:active,
+  .exam-chip:active,
+  .pick:active,
+  .tab:active {
+    transform: none;
+  }
+
+  /* 表单焦点环是状态不是动效，保留但不过渡 */
+  .field select, .field input, .field textarea { transition: none; }
 }
