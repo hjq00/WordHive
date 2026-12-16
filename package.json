@@ -1,8 +1,8 @@
 {
   "name": "wordhive",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "private": true,
-  "description": "WordHive · Gemini Edition（考研/六级背单词）",
+  "description": "WordHive（考研/六级背单词）",
   "type": "module",
   "scripts": {
     "cap:add": "cap add android",

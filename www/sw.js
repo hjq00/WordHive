@@ -1,8 +1,8 @@
-/* WordHive Gemini Edition PWA — 网络优先，离线回退缓存 */
-const CACHE = 'wordhive-gemini-v7';
+/* WordHive PWA — 网络优先，离线回退缓存 */
+const CACHE = 'wordhive-v8';
 const SHELL = [
   './index.html', './manifest.webmanifest', './apple-touch-icon.png',
-  './assets/style.css?v=6', './assets/app.css?v=6', './assets/challenge.css?v=6',
+  './assets/style.css?v=7', './assets/app.css?v=7', './assets/challenge.css?v=7',
   './src/main.js'
 ];
 self.addEventListener('install', (e) => {

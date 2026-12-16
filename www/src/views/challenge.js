@@ -1,5 +1,5 @@
 /**
- * 闯关模式页面 · WordHive Gemini Edition
+ * 闯关模式页面 · WordHive
  *
  * 五态状态机（互斥，杜绝竞态）：
  *   levelmap  三生态岛屿天梯地图（极简顶栏 + 分段模式切换 + 生态岛屿横幅 + 分区地标 + 关卡简报抽屉）
@@ -669,19 +669,18 @@ export function createChallengeView(opts = {}) {
               }).join('')}
             </div>
             <div class="hud-actions">
-              <button class="ch-coin-pill" data-open-shop aria-label="星币 ${summary.coins}，打开商店">
-                <span class="coin-star" aria-hidden="true">✦</span>
-                <b>${summary.coins}</b>
-              </button>
               ${themeButtonHTML('plain', 16)}
               <button class="icon-btn plain" data-open-sound aria-pressed="${sound}" aria-label="${sound ? '关闭音效' : '开启音效'}">
-                ${sound ? icon('volume', 17) : icon('volumeX', 17)}
+                ${sound ? icon('volume', 16) : icon('volumeX', 16)}
               </button>
               ${searchButtonHTML()}
             </div>
           </div>
           <div class="hud-meta">
-            <span class="hud-biome-pill">${esc(mInfo.biome || mInfo.name)}</span>
+            <button class="ch-coin-pill" data-open-shop aria-label="星币 ${summary.coins}，打开商店">
+              <span class="coin-star" aria-hidden="true">✦</span>
+              <b>${summary.coins}</b>
+            </button>
             <div class="hud-prog">
               <div class="hud-prog-track"><i style="width:${pctStars}%"></i></div>
               <span><b>${summary.total}</b>/${summary.maxStars} ★</span>
